@@ -2,7 +2,6 @@ import os
 os.environ['CUDA_VISIBLE_DEVICES'] = '3'
 import time
 import argparse
-from thop import profile
 from net.net import net
 from data import get_eval_set
 from torchvision import transforms
@@ -13,6 +12,7 @@ from utils import *
 parser = argparse.ArgumentParser(description='PairLIE')
 parser.add_argument('--testBatchSize', type=int, default=1, help='testing batch size')
 parser.add_argument('--gpu_mode', type=bool, default=True)
+parser.add_argument('--device', type=str, default='cuda', help='inference device, e.g. cuda or cpu')
 parser.add_argument('--threads', type=int, default=0, help='number of threads for data loader to use')
 parser.add_argument('--rgb_range', type=int, default=1, help='maximum value of RGB')
 # parser.add_argument('--data_test', type=str, default='../dataset/LIE/LOL-test/raw')
@@ -28,8 +28,11 @@ test_set = get_eval_set(opt.data_test)
 testing_data_loader = DataLoader(dataset=test_set, num_workers=opt.threads, batch_size=1, shuffle=False)
 
 print('===> Building model')
-model = net().cuda()
-model.load_state_dict(torch.load(opt.model, map_location=lambda storage, loc: storage))
+device = torch.device(opt.device)
+if device.type == 'cuda' and not torch.cuda.is_available():
+    raise Exception("No GPU found, please run with --device cpu")
+model = net().to(device)
+model.load_state_dict(torch.load(opt.model, map_location=device))
 print('Pre-trained model is loaded.')
 
 def eval():
@@ -39,7 +42,7 @@ def eval():
     for batch in testing_data_loader:
         with torch.no_grad():
             input, name = batch[0], batch[1]
-        input = input.cuda()
+        input = input.to(device)
         print(name)
 
         with torch.no_grad():
@@ -74,5 +77,4 @@ def eval():
     torch.set_grad_enabled(True)
 
 eval()
-
 

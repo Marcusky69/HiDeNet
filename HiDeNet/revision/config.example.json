@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "run_id": "pairlie-cpu-starter",
+  "data_root": "/root/autodl-tmp/hidenet/private_inputs/PairLIE_CPU_Starter",
+  "csv_path": "/root/autodl-tmp/hidenet/private_inputs/PairLIE_预测图逐图指标.csv",
+  "work_dir": "/root/autodl-tmp/hidenet/runs/pairlie-cpu-starter",
+  "torch_home": "/root/autodl-tmp/hidenet/models/torch",
+  "device": "cpu",
+  "gpu_budget_hours": 0,
+  "pairing_mode": "photometric_two_views",
+  "training_exposure": 1.0,
+  "training_gamma": 1.0,
+  "inference_gamma": 0.2,
+  "seed": 123456789,
+  "deadline_buffer_seconds": 120,
+  "model": {
+    "channels": 64,
+    "proxy_channels": 32
+  },
+  "training": {
+    "patch_size": 32,
+    "learning_rate": 0.0001,
+    "view_strength": 0.15,
+    "checkpoint_interval": 1,
+    "steps_per_epoch": 324,
+    "scheduler_milestones": [100, 200, 300],
+    "scheduler_gamma": 0.5
+  },
+  "loss": {
+    "lambda_reconstruction": 1.0,
+    "lambda_reflectance": 0.2,
+    "lambda_smoothness": 0.1
+  },
+  "tasks": [
+    {
+      "id": "pairlie-archive-metrics",
+      "kind": "evaluate_archives",
+      "archives": [
+        {
+          "id": "lol-epoch400",
+          "split": "LOL-test",
+          "prediction_dir": "results/LOL/I",
+          "reference_dir": "data/PairLIE/PairLIE-testing-dataset/LOL-test/reference",
+          "csv_directory": "results/LOL/I",
+          "reference_mode": "same_name",
+          "allow_sample_subset": true
+        },
+        {
+          "id": "lol-pairlie-checkpoint",
+          "split": "LOL-test",
+          "prediction_dir": "data/PairLIE/PairLIE-our-results/LOL-test/I",
+          "reference_dir": "data/PairLIE/PairLIE-testing-dataset/LOL-test/reference",
+          "csv_directory": "data/PairLIE/PairLIE-our-results/LOL-test/I",
+          "reference_mode": "same_name",
+          "allow_sample_subset": true
+        },
+        {
+          "id": "sice-pairlie-checkpoint",
+          "split": "SICE-test",
+          "prediction_dir": "data/PairLIE/PairLIE-our-results/SICE-test/I",
+          "reference_dir": "data/PairLIE/PairLIE-testing-dataset/SICE-test/label",
+          "csv_directory": "data/PairLIE/PairLIE-our-results/SICE-test/I",
+          "reference_mode": "sice_exposure_scene",
+          "reference_extension": "JPG",
+          "allow_sample_subset": true
+        }
+      ]
+    },
+    {
+      "id": "pairlie-weight-pixel-replay",
+      "kind": "replay_weights",
+      "recipes": [
+        {
+          "id": "epoch400-lol-gamma020",
+          "model_source": "net/net.py",
+          "model_class": "net",
+          "weight": "weights/epoch_400.pth",
+          "input_dir": "data/PairLIE/PairLIE-testing-dataset/LOL-test/raw",
+          "prediction_dir": "results/LOL/I",
+          "gamma": 0.2,
+          "files": ["1.png", "111.png"]
+        },
+        {
+          "id": "pairlie-checkpoint-lol-gamma014",
+          "model_source": "net/net.py",
+          "model_class": "net",
+          "weight": "weights/PairLIE.pth",
+          "input_dir": "data/PairLIE/PairLIE-testing-dataset/LOL-test/raw",
+          "prediction_dir": "data/PairLIE/PairLIE-our-results/LOL-test/I",
+          "gamma": 0.14,
+          "files": ["1.png", "111.png"]
+        }
+      ]
+    },
+    {
+      "id": "cpu-update-smoke",
+      "kind": "train_smoke"
+    }
+  ]
+}
