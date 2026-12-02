@@ -138,5 +138,7 @@ All tensors of both resumed `model.pth` files (36 and 130 keys) are bitwise equa
 `controlled_eval` (`external_controlled_eval.py`) exports predictions and scores them for any network class the
 external config names; rules, commands and the AutoDL layout are in `lol_controlled/README.md`. The CPU walk-through
 used seven LOL training-pool images (2 train, 2 "val", 3 "test", none from the held-out validation or test split),
-2 epochs per model, through `runner preflight / plan / run / export`: save weights, strict load, export PNG
-predictions, compute metrics, package. Its numbers only show that the pipeline runs.
+150 epochs (300 updates) per model, through `runner preflight / plan / run / export`: save weights, strict load,
+export PNG predictions, compute metrics, package. A first 2-epoch attempt left both networks at their initial
+near-constant output, so every prediction was the same image and could not show that inputs and predictions were
+matched; 150 epochs gives a different prediction per image. The numbers only show that the pipeline runs.
