@@ -8,6 +8,7 @@ import os
 import platform
 import random
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -133,6 +134,40 @@ def _candidate_path(source_root, value):
     return (path if path.is_absolute() else Path(source_root) / path).resolve()
 
 
+def _external_data_paths(source_root, settings):
+    data = settings.get("data") or {}
+    return {key: _candidate_path(source_root, data.get(key, "")) for key in ("train_low", "test_low", "test_reference")}
+
+
+def _external_data_overlap_errors(task_id, source_root, settings):
+    paths = _external_data_paths(source_root, settings)
+    data = settings.get("data") or {}
+    errors = []
+    files = {}
+    for key, directory in paths.items():
+        if not data.get(key):
+            errors.append(f"{task_id}: external ablation config must name {key}")
+            files[key] = []
+            continue
+        if not directory.is_dir():
+            errors.append(f"{task_id}: external data directory missing: {directory}")
+            files[key] = []
+            continue
+        files[key] = _image_files(directory)
+        if not files[key]:
+            errors.append(f"{task_id}: external data directory has no images: {directory}")
+    train_paths = {path.resolve() for path in files["train_low"]}
+    held_out_paths = {path.resolve() for key in ("test_low", "test_reference") for path in files[key]}
+    if train_paths & held_out_paths:
+        errors.append(f"{task_id}: external train and test manifests overlap by path")
+    if files["train_low"] and any(files[key] for key in ("test_low", "test_reference")):
+        train_hashes = {_sha256(path) for path in files["train_low"]}
+        held_out_hashes = {_sha256(path) for key in ("test_low", "test_reference") for path in files[key]}
+        if train_hashes & held_out_hashes:
+            errors.append(f"{task_id}: external train and test manifests contain identical image content")
+    return errors
+
+
 def _external_ablation_settings(config, task):
     import yaml
 
@@ -186,14 +221,16 @@ def _external_ablation_errors(config):
             training = settings.get("training") or {}
             if training.get("epochs") != 1:
                 errors.append(f"{task['id']}: cpu_smoke requires exactly one epoch")
-            train_dir = _candidate_path(source_root, data.get("train_low", ""))
+            train_dir = _external_data_paths(source_root, settings)["train_low"]
             if len(_image_files(train_dir)) != 1:
                 errors.append(f"{task['id']}: cpu_smoke requires exactly one training image in {train_dir}")
             if not isinstance(training.get("patch_size"), int) or training["patch_size"] < 3:
                 errors.append(f"{task['id']}: cpu_smoke patch_size must be at least 3")
         if task.get("operation") in {"cpu_smoke", "reload_eval"}:
-            test_dir = _candidate_path(source_root, data.get("test_low", ""))
-            reference_dir = _candidate_path(source_root, data.get("test_reference", ""))
+            errors.extend(_external_data_overlap_errors(task["id"], source_root, settings))
+            external_paths = _external_data_paths(source_root, settings)
+            test_dir = external_paths["test_low"]
+            reference_dir = external_paths["test_reference"]
             if not _image_files(test_dir) or not _image_files(reference_dir):
                 errors.append(f"{task['id']}: external evaluation requires test and reference images")
     return errors
@@ -333,6 +370,14 @@ def _asset_paths(config):
                         if not {".git", "__pycache__", ".pytest_cache", "results"}.intersection(path.parts):
                             assets.add(path.resolve())
             assets.add(config_path)
+            if task.get("operation") in {"cpu_smoke", "reload_eval"}:
+                try:
+                    import yaml
+                    _, _, settings = _external_ablation_settings(config, task)
+                    for data_dir in _external_data_paths(source_root, settings).values():
+                        assets.update(_image_files(data_dir))
+                except Exception:
+                    pass
     return sorted(assets)
 
 
@@ -1064,87 +1109,141 @@ def _train_task(config, task, entry, fingerprint, deadline, resume):
     return target_steps
 
 
-def _external_ablation_task(config, task, entry, fingerprint, deadline):
+def _external_ablation_task(config, task, entry, fingerprint, deadline, state):
+    import yaml
+    import torch
+
     source_root, config_path, settings = _external_ablation_settings(config, task)
-    output_dir = _candidate_path(source_root, settings.get("output_dir", ""))
-    command = [sys.executable, "-u", str(source_root / task["entry_point"]), "--config", str(config_path)]
-    if task["operation"] == "list":
-        command.append("--list")
-    else:
-        command.extend(["--stage", "train" if task["operation"] == "cpu_smoke" else "eval"])
-        if task.get("experiments"):
-            command.extend(["--experiment", *task["experiments"]])
+    experiments = settings.get("experiments", {})
+    names = task.get("experiments") or list(experiments)
+    if any(name not in experiments for name in names):
+        raise RunnerError("external ablation task names an unknown experiment")
+    work = Path(config["work_dir"])
     log_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", task["id"])
-    log_path = Path(config["work_dir"]) / "logs" / "external" / f"{log_name}.log"
+    log_path = work / "logs" / "external" / f"{log_name}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    timeout = None
-    if deadline is not None:
-        timeout = deadline - time.monotonic() - float(config.get("deadline_buffer_seconds", 0))
-        if timeout <= 0:
-            raise IntentionalInterruption("wall-clock deadline reached before external ablation task")
-    try:
-        result = subprocess.run(
-            command,
-            cwd=source_root,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
-        )
-        log_text = result.stdout + result.stderr
-        returncode = result.returncode
-    except subprocess.TimeoutExpired as error:
-        stdout = error.stdout or ""
-        stderr = error.stderr or ""
-        if isinstance(stdout, bytes):
-            stdout = stdout.decode("utf-8", errors="replace")
-        if isinstance(stderr, bytes):
-            stderr = stderr.decode("utf-8", errors="replace")
-        log_text = stdout + stderr
-        log_path.write_text(log_text, encoding="utf-8")
-        _remember_artifact(entry, log_path)
-        if output_dir.is_dir():
-            for artifact in sorted(path for path in output_dir.rglob("*") if path.is_file() and not path.is_symlink()):
-                archive_path = Path("external_ablation") / artifact.relative_to(output_dir)
-                _remember_artifact(entry, artifact, archive_path)
-        raise IntentionalInterruption("external ablation task exceeded the deadline; candidate training is not resumable within an experiment") from error
-    log_path.write_text(log_text, encoding="utf-8")
-    _remember_artifact(entry, log_path)
-    if returncode:
-        raise RunnerError(f"external ablation command failed with exit code {returncode}; see {log_path}")
     output_files = []
-    if task["operation"] != "list":
-        if task["operation"] == "reload_eval":
-            names = task.get("experiments") or list(settings.get("experiments", {}))
-            missing = [name for name in names if not (output_dir / name / "model.pth").is_file()]
-            if missing:
-                raise RunnerError(f"external ablation checkpoints missing before reload: {missing}")
-        output_files = sorted(path for path in output_dir.rglob("*") if path.is_file() and not path.is_symlink()) if output_dir.is_dir() else []
-        for artifact in output_files:
-            archive_path = Path("external_ablation") / artifact.relative_to(output_dir)
-            _remember_artifact(entry, artifact, archive_path)
-    summary_path = Path(config["work_dir"]) / "artifacts" / f"{log_name}-external.json"
-    _atomic_json(summary_path, {
-        "task_id": task["id"],
-        "fingerprint": fingerprint,
-        "operation": task["operation"],
-        "command": command,
-        "external_source_root": str(source_root),
-        "external_config": str(config_path),
-        "returncode": returncode,
-        "log": str(log_path),
-        "output_files": [{"path": str(path), "sha256": _sha256(path)} for path in output_files],
-    })
+    commands = []
+    log_lines = []
+
+    def run(command):
+        timeout = None if deadline is None else deadline - time.monotonic() - float(config.get("deadline_buffer_seconds", 0))
+        if timeout is not None and timeout <= 0:
+            raise IntentionalInterruption("wall-clock deadline reached before external ablation operation")
+        try:
+            result = subprocess.run(command, cwd=source_root, check=False, capture_output=True, text=True,
+                                    timeout=timeout, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        except subprocess.TimeoutExpired as error:
+            out = error.stdout or ""
+            err = error.stderr or ""
+            if isinstance(out, bytes): out = out.decode("utf-8", errors="replace")
+            if isinstance(err, bytes): err = err.decode("utf-8", errors="replace")
+            log_lines.append(out + err)
+            log_path.write_text("\n".join(log_lines), encoding="utf-8")
+            _remember_artifact(entry, log_path)
+            _save_state(config, state)
+            raise IntentionalInterruption("external variant timed out; completed variant checkpoints are retained, but the interrupted variant restarts from epoch 1 (optimizer/RNG resume is unsupported)") from error
+        commands.append(command)
+        log_lines.append(result.stdout + result.stderr)
+        if result.returncode:
+            log_path.write_text("\n".join(log_lines), encoding="utf-8")
+            _remember_artifact(entry, log_path)
+            raise RunnerError(f"external ablation command failed with exit code {result.returncode}; see {log_path}")
+        return result.stdout + result.stderr
+
+    operation = task["operation"]
+    if operation == "list":
+        command = [sys.executable, "-u", str(source_root / task["entry_point"]), "--config", str(config_path), "--list"]
+        run(command)
+    elif operation == "cpu_smoke":
+        run_dir = Path(entry.get("run_output_dir") or work / "external_ablation_runs" / f"{log_name}-{fingerprint[:12]}-{time.time_ns()}")
+        run_dir.mkdir(parents=True, exist_ok=True)
+        entry["run_output_dir"] = str(run_dir)
+        runtime_config = run_dir / "runtime.yml"
+        runtime_settings = dict(settings)
+        runtime_settings["output_dir"] = str(run_dir)
+        runtime_config.write_text(yaml.safe_dump(runtime_settings, sort_keys=False), encoding="utf-8")
+        completed = entry.setdefault("completed_experiments", {})
+        for name in names:
+            record = completed.get(name, {})
+            checkpoint = Path(record.get("path", run_dir / name / "model.pth"))
+            valid = checkpoint.is_file() and record.get("sha256") == _sha256(checkpoint)
+            if valid:
+                continue
+            checkpoint = run_dir / name / "model.pth"
+            checkpoint.parent.mkdir(parents=True, exist_ok=True)
+            checkpoint.unlink(missing_ok=True)
+            command = [sys.executable, "-u", str(source_root / task["entry_point"]), "--config", str(runtime_config),
+                       "--stage", "train", "--experiment", name]
+            run(command)
+            if not checkpoint.is_file() or checkpoint.stat().st_size == 0:
+                raise RunnerError(f"external ablation did not create expected checkpoint for {name}")
+            state_dict = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            if not isinstance(state_dict, dict) or not state_dict:
+                raise RunnerError(f"external ablation checkpoint is not a non-empty state dict: {checkpoint}")
+            archive_path = Path("external_ablation") / log_name / name / "model.pth"
+            _remember_artifact(entry, checkpoint, archive_path)
+            completed[name] = {"path": str(checkpoint), "sha256": _sha256(checkpoint), "bytes": checkpoint.stat().st_size}
+            _save_state(config, state)
+            output_files.append(checkpoint)
+        if any(name not in completed for name in names):
+            raise RunnerError("external ablation is missing one or more expected experiment checkpoints")
+        for name in names:
+            checkpoint = Path(completed[name]["path"])
+            if not checkpoint.is_file() or _sha256(checkpoint) != completed[name]["sha256"]:
+                raise RunnerError(f"validated external checkpoint changed before completion: {checkpoint}")
+            if checkpoint not in output_files:
+                output_files.append(checkpoint)
+        entry["completed_experiments"] = completed
+    else:
+        train_task = next((candidate for candidate in config["tasks"][:config["tasks"].index(task)]
+                           if candidate.get("kind") == "external_ablation" and candidate.get("operation") == "cpu_smoke"
+                           and candidate.get("source_root") == task.get("source_root")
+                           and candidate.get("config_path") == task.get("config_path")), None)
+        if train_task is None:
+            raise RunnerError("reload_eval requires a preceding matching cpu_smoke task")
+        train_entry = state["tasks"][train_task["id"]]
+        completed = train_entry.get("completed_experiments", {})
+        for name in names:
+            record = completed.get(name, {})
+            path = Path(record.get("path", ""))
+            if train_entry.get("status") != "complete" or not path.is_file() or record.get("sha256") != _sha256(path):
+                raise RunnerError(f"reload_eval requires a fresh verified training checkpoint for {name}")
+        entry["training_dependency"] = {"task_id": train_task["id"],
+                                        "checkpoints": {name: completed[name]["sha256"] for name in names}}
+        entry["artifacts"] = []
+        entry.pop("output_files", None)
+        eval_dir = work / "external_ablation_eval" / f"{log_name}-{fingerprint[:12]}-{time.time_ns()}"
+        eval_dir.mkdir(parents=True)
+        for name in names:
+            target = eval_dir / name / "model.pth"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(completed[name]["path"], target)
+        runtime_config = eval_dir / "runtime.yml"
+        runtime_settings = dict(settings)
+        runtime_settings["output_dir"] = str(eval_dir)
+        runtime_config.write_text(yaml.safe_dump(runtime_settings, sort_keys=False), encoding="utf-8")
+        command = [sys.executable, "-u", str(source_root / task["entry_point"]), "--config", str(runtime_config), "--stage", "eval", "--experiment", *names]
+        run(command)
+        report_name = "table3.csv" if set(names) == set(experiments) else "table3_" + "_".join(names) + ".csv"
+        report = eval_dir / report_name
+        if not report.is_file() or report.stat().st_size == 0:
+            raise RunnerError(f"reload_eval did not produce the expected report: {report_name}")
+        archive_path = Path("external_ablation_eval") / log_name / report_name
+        _remember_artifact(entry, report, archive_path)
+        output_files.append(report)
+
+    log_path.write_text("\n".join(log_lines), encoding="utf-8")
+    _remember_artifact(entry, log_path)
+    summary_path = work / "artifacts" / f"{log_name}-external.json"
+    _atomic_json(summary_path, {"task_id": task["id"], "fingerprint": fingerprint, "operation": operation,
+                               "commands": commands, "returncode": 0, "log": str(log_path),
+                               "output_files": [{"path": str(path), "sha256": _sha256(path)} for path in output_files]})
     _remember_artifact(entry, summary_path)
-    entry.update({
-        "status": "complete",
-        "operation": task["operation"],
-        "log": str(log_path),
-        "summary": str(summary_path),
-        "output_files": [str(path) for path in output_files],
-    })
-    _event(Path(config["work_dir"]), "external_ablation_complete", task_id=task["id"], operation=task["operation"], returncode=returncode)
+    entry.update({"status": "complete", "operation": operation, "log": str(log_path),
+                  "summary": str(summary_path), "output_files": [str(path) for path in output_files]})
+    _save_state(config, state)
+    _event(work, "external_ablation_complete", task_id=task["id"], operation=operation, returncode=0)
 
 
 def _plan(config, manifest, identity, fingerprints, preflight):
@@ -1179,6 +1278,23 @@ def _plan(config, manifest, identity, fingerprints, preflight):
     }
 
 
+def _external_dependencies_valid(config, task, entry, state):
+    if task.get("kind") != "external_ablation" or task.get("operation") != "reload_eval":
+        return True
+    dependency = entry.get("training_dependency") or {}
+    train_entry = state.get("tasks", {}).get(dependency.get("task_id"), {})
+    expected = dependency.get("checkpoints", {})
+    if train_entry.get("status") != "complete" or not expected:
+        return False
+    completed = train_entry.get("completed_experiments", {})
+    for name, digest in expected.items():
+        record = completed.get(name, {})
+        path = Path(record.get("path", ""))
+        if not path.is_file() or record.get("sha256") != digest or _sha256(path) != digest:
+            return False
+    return True
+
+
 def _write_plan(config, plan):
     target = Path(config["work_dir"]) / "plan.json"
     _atomic_json(target, plan)
@@ -1194,18 +1310,32 @@ def _export(config, state, plan=None):
     summary = {
         "run_id": config.get("run_id", "revision-run"),
         "updated_utc": datetime.now(timezone.utc).isoformat(),
-        "task_status": {task_id: entry.get("status", "pending") for task_id, entry in state.get("tasks", {}).items()},
+        "task_status": {},
         "artifacts": [],
         "private_inputs_included": False,
     }
     files = {}
+    archive_owners = {}
+    task_by_id = {task["id"]: task for task in config.get("tasks", [])}
+    for task_id, entry in state.get("tasks", {}).items():
+        task = task_by_id.get(task_id, {})
+        if entry.get("status") == "complete" and not _artifacts_valid(config, entry):
+            summary["task_status"][task_id] = "artifacts_invalid"
+        elif not _external_dependencies_valid(config, task, entry, state):
+            summary["task_status"][task_id] = "stale_dependency"
+        else:
+            summary["task_status"][task_id] = entry.get("status", "pending")
     for candidate in [work / "state.json", work / "plan.json", work / "preflight.json", work / "logs" / "runner.jsonl"]:
         if candidate.is_file():
             files[candidate] = candidate.relative_to(work)
-    for entry in state.get("tasks", {}).values():
+    archive_owners.update({archive_path: path for path, archive_path in files.items()})
+    for task_id, entry in state.get("tasks", {}).items():
+        task = task_by_id.get(task_id, {})
+        if not _external_dependencies_valid(config, task, entry, state):
+            continue
         for artifact in entry.get("artifacts", []):
             path = Path(artifact["path"])
-            if path.is_file():
+            if path.is_file() and _sha256(path) == artifact.get("sha256"):
                 archive_path = Path(artifact["archive_path"]) if artifact.get("archive_path") else None
                 if archive_path is None:
                     try:
@@ -1214,9 +1344,15 @@ def _export(config, state, plan=None):
                         raise RunnerError(f"external artifact has no archive_path: {path}") from error
                 if archive_path.is_absolute() or ".." in archive_path.parts:
                     raise RunnerError(f"unsafe artifact archive path: {archive_path}")
+                if archive_path in {Path("export/SHA256SUMS.txt"), Path("export/summary.json")}:
+                    raise RunnerError(f"artifact archive path is reserved: {archive_path}")
                 if path in files and files[path] != archive_path:
                     raise RunnerError(f"artifact has conflicting archive paths: {path}")
+                owner = archive_owners.get(archive_path)
+                if owner is not None and owner != path:
+                    raise RunnerError(f"multiple artifacts map to archive path: {archive_path}")
                 files[path] = archive_path
+                archive_owners[archive_path] = path
     files = sorted(files.items(), key=lambda item: item[1].as_posix())
     lines = []
     for path, archive_path in files:
@@ -1291,7 +1427,7 @@ def _command(args):
                     checkpoint = Path(work) / "checkpoints" / f"{task['id']}.pt"
                     if task["kind"] in {"train", "train_smoke"} and checkpoint.is_file():
                         _event(work, "stale_checkpoint_ignored", task_id=task["id"], previous_fingerprint=previous_fingerprint, fingerprint=fingerprints[task["id"]])
-                if entry.get("status") == "complete" and _artifacts_valid(config, entry):
+                if entry.get("status") == "complete" and _artifacts_valid(config, entry) and _external_dependencies_valid(config, task, entry, state):
                     _event(work, "task_skipped_verified", task_id=task["id"], fingerprint=fingerprints[task["id"]])
                     continue
                 entry["status"] = "running"
@@ -1306,7 +1442,7 @@ def _command(args):
                     elif task["kind"] in {"train", "train_smoke"}:
                         _train_task(config, task, entry, fingerprints[task["id"]], deadline, args.command == "resume" and not fingerprint_changed)
                     elif task["kind"] == "external_ablation":
-                        _external_ablation_task(config, task, entry, fingerprints[task["id"]], deadline)
+                        _external_ablation_task(config, task, entry, fingerprints[task["id"]], deadline, state)
                     _save_state(config, state)
                 except IntentionalInterruption as error:
                     entry["status"] = "interrupted"
@@ -1340,6 +1476,7 @@ def _command(args):
                 "status": entry.get("status", "pending"),
                 "fingerprint_matches": entry.get("fingerprint") == fingerprints[task_id],
                 "artifacts_valid": _artifacts_valid(config, entry),
+                "dependencies_valid": _external_dependencies_valid(config, next((task for task in config["tasks"] if task["id"] == task_id), {}), entry, state),
                 "item_count": entry.get("item_count", len(entry.get("items", {}))),
                 "error": entry.get("error"),
             }

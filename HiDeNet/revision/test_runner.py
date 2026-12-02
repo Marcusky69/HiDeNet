@@ -126,6 +126,146 @@ def test_external_ablation_list_uses_configured_source_root_and_logs_command(tmp
     assert runner._artifacts_valid(config, entry)
 
 
+def test_external_data_manifest_fingerprints_images_and_detects_overlap(tmp_path):
+    pytest.importorskip("yaml")
+    source = tmp_path / "source"
+    (source / "configs").mkdir(parents=True)
+    (source / "ablation.py").write_text("pass\n")
+    train, test, reference = (tmp_path / name for name in ("train", "test", "reference"))
+    for folder, value in ((train, 30), (test, 40), (reference, 50)):
+        folder.mkdir()
+        Image.fromarray(np.full((8, 8, 3), value, dtype=np.uint8)).save(folder / "sample.png")
+    external_config = source / "configs" / "ablation.yml"
+    external_config.write_text(json.dumps({"data": {"train_low": str(train), "test_low": str(test), "test_reference": str(reference)},
+                                           "training": {"epochs": 1, "patch_size": 8},
+                                           "experiments": {"exp": {}}, "output_dir": str(tmp_path / "output")}))
+    config = {"data_root": str(tmp_path), "work_dir": str(tmp_path / "work"), "pairing_mode": "photometric_two_views",
+              "training_exposure": 1.0, "training_gamma": 1.0, "inference_gamma": 0.2,
+              "tasks": [{"id": "smoke", "kind": "external_ablation", "operation": "cpu_smoke", "entry_point": "ablation.py",
+                         "source_root": str(source), "config_path": "configs/ablation.yml", "execution_device": "cpu"}]}
+    manifest_a, errors = runner._manifest(config)
+    assert not errors
+    assert str(test / "sample.png") in {entry["path"] for entry in manifest_a}
+    digest_a = runner._canonical_hash(manifest_a)
+    Image.fromarray(np.full((8, 8, 3), 60, dtype=np.uint8)).save(test / "sample.png")
+    manifest_b, errors = runner._manifest(config)
+    assert not errors
+    assert runner._canonical_hash(manifest_b) != digest_a
+    overlap = {"data": {"train_low": str(train), "test_low": str(train), "test_reference": str(reference)}}
+    assert any("overlap" in error for error in runner._external_data_overlap_errors("smoke", source, overlap))
+
+
+def test_external_smoke_requires_expected_model_checkpoint(tmp_path):
+    pytest.importorskip("yaml")
+    source = tmp_path / "source"
+    (source / "configs").mkdir(parents=True)
+    (source / "ablation.py").write_text("pass\n")
+    (source / "configs" / "ablation.yml").write_text(json.dumps({"device": "cpu", "experiments": {"exp": {}}, "output_dir": "out"}))
+    task = {"id": "smoke", "operation": "cpu_smoke", "entry_point": "ablation.py", "source_root": str(source), "config_path": "configs/ablation.yml"}
+    config = {"data_root": str(tmp_path), "work_dir": str(tmp_path / "work"), "deadline_buffer_seconds": 0}
+    state = {"tasks": {"smoke": {"status": "running", "artifacts": []}}}
+    with pytest.raises(runner.RunnerError, match="did not create expected checkpoint"):
+        runner._external_ablation_task(config, task, state["tasks"]["smoke"], "fingerprint", None, state)
+
+
+def test_external_smoke_skips_hash_valid_completed_variant(tmp_path):
+    pytest.importorskip("yaml")
+    source = tmp_path / "source"
+    (source / "configs").mkdir(parents=True)
+    (source / "ablation.py").write_text("raise SystemExit(91)\n")
+    (source / "configs" / "ablation.yml").write_text(json.dumps({"device": "cpu", "experiments": {"exp": {}}, "output_dir": "out"}))
+    work = tmp_path / "work"
+    checkpoint = work / "outputs" / "exp" / "model.pth"
+    checkpoint.parent.mkdir(parents=True)
+    torch.save({"weight": torch.ones(1)}, checkpoint)
+    record = {"path": str(checkpoint), "sha256": runner._sha256(checkpoint), "bytes": checkpoint.stat().st_size}
+    entry = {"status": "running", "run_output_dir": str(work / "outputs"), "completed_experiments": {"exp": record}, "artifacts": []}
+    state = {"tasks": {"smoke": entry}}
+    task = {"id": "smoke", "operation": "cpu_smoke", "entry_point": "ablation.py", "source_root": str(source), "config_path": "configs/ablation.yml"}
+    runner._external_ablation_task({"data_root": str(tmp_path), "work_dir": str(work), "deadline_buffer_seconds": 0}, task, entry, "fingerprint", None, state)
+    assert entry["status"] == "complete"
+
+
+def test_external_reload_validates_every_dependency_before_execution(tmp_path):
+    pytest.importorskip("yaml")
+    source = tmp_path / "source"
+    (source / "configs").mkdir(parents=True)
+    marker = tmp_path / "eval-ran"
+    (source / "ablation.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
+    (source / "configs" / "ablation.yml").write_text(json.dumps({"device": "cpu", "experiments": {"exp1": {}, "exp2": {}}, "output_dir": "out"}))
+    checkpoint = tmp_path / "exp2-model.pth"
+    checkpoint.write_bytes(b"verified second checkpoint")
+    smoke = {"id": "smoke", "kind": "external_ablation", "operation": "cpu_smoke", "entry_point": "ablation.py",
+             "source_root": str(source), "config_path": "configs/ablation.yml"}
+    evaluate = {**smoke, "id": "eval", "operation": "reload_eval"}
+    state = {"tasks": {"smoke": {"status": "complete", "completed_experiments": {
+                            "exp2": {"path": str(checkpoint), "sha256": runner._sha256(checkpoint)}}, "artifacts": []},
+                        "eval": {"status": "running", "artifacts": []}}}
+    with pytest.raises(runner.RunnerError, match="fresh verified training checkpoint"):
+        runner._external_ablation_task({"data_root": str(tmp_path), "work_dir": str(tmp_path / "work"), "tasks": [smoke, evaluate]}, evaluate,
+                                       state["tasks"]["eval"], "fingerprint", None, state)
+    assert not marker.exists()
+
+
+def test_external_eval_dependency_invalidates_when_checkpoint_changes(tmp_path):
+    checkpoint = tmp_path / "model.pth"
+    checkpoint.write_bytes(b"verified checkpoint")
+    digest = runner._sha256(checkpoint)
+    training = {"status": "complete", "completed_experiments": {
+        "exp": {"path": str(checkpoint), "sha256": digest},
+    }}
+    evaluate = {"id": "eval", "kind": "external_ablation", "operation": "reload_eval"}
+    entry = {"training_dependency": {"task_id": "train", "checkpoints": {"exp": digest}}}
+    state = {"tasks": {"train": training}}
+    assert runner._external_dependencies_valid({}, evaluate, entry, state)
+    checkpoint.write_bytes(b"changed checkpoint")
+    assert not runner._external_dependencies_valid({}, evaluate, entry, state)
+
+
+def test_run_skips_verified_external_training_task(tmp_path):
+    pytest.importorskip("yaml")
+    source = tmp_path / "source"
+    (source / "configs").mkdir(parents=True)
+    data_dirs = [tmp_path / name for name in ("train", "test", "reference")]
+    for index, folder in enumerate(data_dirs, start=10):
+        folder.mkdir()
+        Image.fromarray(np.full((8, 8, 3), index, dtype=np.uint8)).save(folder / "sample.png")
+    counter = tmp_path / "external-invocations.txt"
+    script = source / "ablation.py"
+    script.write_text(
+        "import argparse\nfrom pathlib import Path\nimport torch\nimport yaml\n"
+        "p=argparse.ArgumentParser(); p.add_argument('--config'); p.add_argument('--stage'); "
+        "p.add_argument('--experiment'); p.add_argument('--list', action='store_true'); a=p.parse_args()\n"
+        f"counter=Path({str(counter)!r}); counter.write_text(str(int(counter.read_text())+1) if counter.exists() else '1')\n"
+        "settings=yaml.safe_load(Path(a.config).read_text()); "
+        "output=Path(settings['output_dir'])/a.experiment/'model.pth'; output.parent.mkdir(parents=True, exist_ok=True); "
+        "torch.save({'weight': torch.ones(1)}, output)\n",
+        encoding="utf-8",
+    )
+    external_config = source / "configs" / "ablation.yml"
+    external_config.write_text(json.dumps({
+        "device": "cpu",
+        "data": {key: str(path) for key, path in zip(("train_low", "test_low", "test_reference"), data_dirs)},
+        "training": {"epochs": 1, "patch_size": 8}, "experiments": {"exp": {}},
+        "output_dir": str(tmp_path / "external-output"),
+    }))
+    config = {
+        "run_id": "skip-external-training", "data_root": str(tmp_path), "work_dir": str(tmp_path / "work"),
+        "device": "cpu", "gpu_budget_hours": 0, "pairing_mode": "photometric_two_views",
+        "training_exposure": 1.0, "training_gamma": 1.0, "inference_gamma": 0.2,
+        "training_protocols": {"main.py": "same_directory_distinct_files", "ablation.py": "photometric_two_views"},
+        "tasks": [{"id": "smoke", "kind": "external_ablation", "entry_point": "ablation.py",
+                   "source_root": str(source), "config_path": "configs/ablation.yml", "operation": "cpu_smoke",
+                   "execution_device": "cpu"}],
+    }
+    config_path = tmp_path / "run.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    args = runner._parser().parse_args(["run", "--config", str(config_path)])
+    assert runner._command(args) == 0
+    assert runner._command(args) == 0
+    assert counter.read_text() == "1"
+
+
 def test_training_and_inference_gamma_are_independent():
     torch.manual_seed(5)
     model = HiDeNet(num=4, proxy_num=4, gamma=0.6).eval()
@@ -202,7 +342,8 @@ def test_complete_training_checkpoint_restores_model_optimizer_scheduler_and_rng
 
 
 def test_artifact_skip_requires_matching_hash(tmp_path):
-    artifact = tmp_path / "result.json"
+    artifact = tmp_path / "exp1" / "model.pth"
+    artifact.parent.mkdir()
     artifact.write_text("valid")
     entry = {"artifacts": [{"path": str(artifact), "sha256": runner._sha256(artifact)}]}
     assert runner._artifacts_valid({}, entry)
@@ -210,10 +351,22 @@ def test_artifact_skip_requires_matching_hash(tmp_path):
     assert not runner._artifacts_valid({}, entry)
 
 
+def test_eval_artifact_change_does_not_invalidate_training_artifact(tmp_path):
+    checkpoint, report = tmp_path / "model.pth", tmp_path / "table3.csv"
+    checkpoint.write_bytes(b"validated model")
+    report.write_text("score\n1\n")
+    training_entry = {"artifacts": [{"path": str(checkpoint), "sha256": runner._sha256(checkpoint)}]}
+    evaluation_entry = {"artifacts": [{"path": str(report), "sha256": runner._sha256(report)}]}
+    report.write_text("score\n2\n")
+    assert runner._artifacts_valid({}, training_entry)
+    assert not runner._artifacts_valid({}, evaluation_entry)
+
+
 def test_export_includes_external_generated_artifact_with_safe_archive_path(tmp_path):
     external = tmp_path / "private-output" / "exp1" / "model.pth"
     external.parent.mkdir(parents=True)
     external.write_bytes(b"generated candidate checkpoint")
+    (external.parent.parent / "unrelated-private-image.png").write_bytes(b"must not be exported")
     work_dir = tmp_path / "work"
     config = {"work_dir": str(work_dir), "run_id": "external-export"}
     state = {
@@ -232,8 +385,21 @@ def test_export_includes_external_generated_artifact_with_safe_archive_path(tmp_
     result = runner._export(config, state)
     with zipfile.ZipFile(result["bundle"]) as archive:
         assert archive.read("external_ablation/exp1/model.pth") == b"generated candidate checkpoint"
+        assert all("unrelated-private-image.png" not in name for name in archive.namelist())
         manifest = archive.read("export/SHA256SUMS.txt").decode()
         assert "external_ablation/exp1/model.pth" in manifest
+
+
+def test_export_rejects_archive_path_collision(tmp_path):
+    first, second = tmp_path / "one.pth", tmp_path / "two.pth"
+    first.write_bytes(b"one")
+    second.write_bytes(b"two")
+    def artifact(path):
+        return {"path": str(path), "sha256": runner._sha256(path), "bytes": path.stat().st_size,
+                "archive_path": "external_ablation/exp1/model.pth"}
+    state = {"tasks": {"one": {"artifacts": [artifact(first)]}, "two": {"artifacts": [artifact(second)]}}}
+    with pytest.raises(runner.RunnerError, match="multiple artifacts map"):
+        runner._export({"work_dir": str(tmp_path / "work")}, state)
 
 
 def test_zero_gpu_budget_rejects_full_training():

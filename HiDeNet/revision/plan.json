@@ -46,6 +46,13 @@
         "artifacts_location": "private workspace outside repository"
       }
     },
+    "candidate_ablation_recovery": {
+      "completed_variant_checkpoint_hash_required_to_skip": true,
+      "timeout_behavior": "previously completed and hash-validated variants are skipped on resume; interrupted variant restarts at epoch 1",
+      "optimizer_scheduler_epoch_rng_state_saved": false,
+      "within_variant_resume_supported": false,
+      "full_gpu_candidate_execution": "disabled pending safe checkpoint/resume implementation"
+    },
     "candidate_model_profile": {
       "parameters": 1250615,
       "conv_macs_256_squared": 15585476608,
@@ -68,7 +75,7 @@
       "Separate PairLIE archive histories and sample-level replay/mapping evidence",
       "Explicitly disclose the two source training protocols",
       "R2-4 qualitative-only revision after removing unsupported quantitative detection claims",
-      "Narrow R2-1/R2-6 wording to the documented intensity-view evidence and limitations",
+      "Distinguish main.py distinct same-scene files from ablation.py same-image photometric views; do not infer historical noise independence without capture metadata",
       "Describe candidate architecture while labeling submission provenance as missing"
     ],
     "does_not_support": [
@@ -84,23 +91,16 @@
     "candidate_epochs": 400,
     "candidate_batch_size": 1,
     "training_image_count": "unknown; 324 is a planning scenario only, not verified for the supplied candidate dataset",
-    "training_pair_compute": "approximately 2 views x (forward + backward), 12 FLOPs per forward MAC; excludes non-convolution ops, data-loader stalls, validation variance, and restarts",
-    "throughput_factor": "10-20% of theoretical FP32 peak plus 30% overhead",
+    "training_work_estimates": {
+      "candidate_full_run": "approximately 6.06 PFLOPs at 324 images, 400 epochs, 128-pixel patches; two views counted explicitly",
+      "minimum_pair": "approximately 14.748 PFLOPs using current PairLIE and candidate source profiles",
+      "five_variant_set": "approximately 23.187 PFLOPs",
+      "optional_two_dataset_scenario": "approximately 61.123 PFLOPs before any same-protocol full-model reuse"
+    },
+    "runtime_status": "Practical card-hours are not estimable until per-model warmup throughput is measured on the selected card. Prior 10-20% theoretical FP32 scenario is not an expected runtime or booking budget.",
     "minimum_pair_runs": 2,
-    "minimum_pair_estimated_hours_at_324_images": {
-      "RTX 4090 24GB": "0.32-0.64 compute hours; reserve 0.5-1.0 hour for setup/export",
-      "RTX 3090 24GB": "0.75-1.50 compute hours; reserve 0.5-1.0 hour for setup/export",
-      "A800": "1.37-2.73 compute hours; reserve 0.5-1.0 hour for setup/export",
-      "V100 32GB": "1.70-3.39 compute hours; reserve 0.5-1.0 hour for setup/export"
-    },
-    "complete_12_run_estimated_hours_at_324_images": {
-      "RTX 4090 24GB": "1.34-2.67 compute hours; reserve 0.5-1.0 hour for setup/export",
-      "RTX 3090 24GB": "3.10-6.20 compute hours; reserve 0.5-1.0 hour for setup/export",
-      "A800": "5.66-11.32 compute hours; reserve 0.5-1.0 hour for setup/export",
-      "V100 32GB": "7.03-14.06 compute hours; reserve 0.5-1.0 hour for setup/export"
-    },
-    "scaling": "Compute hours scale approximately with the actual training image count / 324; verify actual lists, crop size, and throughput before requesting budget.",
-    "estimate_status": "planning estimate only; no GPU measurement"
+    "scaling": "Theoretical operation counts scale with actual image count and patch area. Verify manifests and warmup throughput before requesting a practical budget.",
+    "estimate_status": "operation-count scenario only; no GPU wall-time measurement"
   },
   "tasks": [
     {
@@ -122,7 +122,7 @@
     },
     {
       "id": "submission-hidenet-provenance",
-      "review_ids": ["R1", "R2-1", "R2-2", "R2-3", "R2-5", "R2-6", "Table 1", "Table 2", "Table 3"],
+      "review_ids": ["R1", "R2-1", "R2-2", "R2-3", "R2-6", "Table 1", "Table 2", "Table 3"],
       "priority": 1,
       "training_runs": 0,
       "estimated_card_hours": 0,
@@ -143,11 +143,22 @@
       "status": "ready-for-manuscript-edit"
     },
     {
+      "id": "r2-5-architecture-and-loss-reconciliation",
+      "review_ids": ["R2-5"],
+      "priority": 1,
+      "training_runs": 0,
+      "estimated_card_hours": 0,
+      "reuse_basis": "The original comment specifically requests N/L/R layer counts, channel dimensions, per-subnetwork training details, and consistency between Algorithm 1 and prose loss weights. Candidate source/config details are available but are not submission provenance.",
+      "required_material": ["complete manuscript/Algorithm 1", "submission code SHA and model/config provenance", "actual training command and logs"],
+      "outputs": ["architecture/channel/training table and loss-weight crosswalk labeled as submission-derived only when provenance is established"],
+      "status": "needs-material"
+    },
+    {
       "id": "paired-hidenet-pairlie-comparison",
       "review_ids": ["R2-2"],
       "priority": 2,
       "training_runs": 2,
-      "estimated_card_hours": "see minimum_pair_estimated_hours_at_324_images",
+      "estimated_card_hours": "not estimable before per-model warmup throughput",
       "reuse_basis": "A controlled pair can be trained with one declared same-scene two-file protocol, seed, split, schedule, and evaluation script.",
       "required_material": ["shared train/test manifest", "PairLIE and candidate model configs", "resumable external-source runner adapter", "GPU authorization and budget details"],
       "outputs": ["one PairLIE and one HiDeNet controlled run; clearly marked revision experiment"],
@@ -158,7 +169,7 @@
       "review_ids": ["R2-3", "Table 3"],
       "priority": 3,
       "training_runs": 5,
-      "estimated_card_hours": "one five-variant set: 0.51-1.01 (4090), 1.18-2.35 (3090), 2.15-4.29 (A800), 2.67-5.33 (V100) at 324 images and 128-pixel patches",
+      "estimated_card_hours": "not estimable before per-model warmup throughput; theoretical work approximately 23.187 PFLOPs per five-variant set at the unverified 324-image scenario",
       "reuse_basis": "Candidate flags verified, but no historic variant checkpoints/predictions/logs are attached.",
       "required_material": ["actual SICE training list and split", "five historic checkpoints/predictions/logs if available", "GPU authorization"],
       "outputs": ["five candidate variants with full checkpoint and evaluation artifacts"],
@@ -169,7 +180,7 @@
       "review_ids": ["R2-3"],
       "priority": 3,
       "training_runs": 5,
-      "estimated_card_hours": "one five-variant set using the same 128-pixel scenario as above; actual data count unknown",
+      "estimated_card_hours": "not estimable before per-model warmup throughput; theoretical work approximately 23.187 PFLOPs per five-variant set at the unverified 324-image scenario",
       "reuse_basis": "No LOL ablation history is attached; this is needed only if the cross-dataset ablation claim is retained.",
       "required_material": ["LOL train/test manifests", "five variant configs/checkpoints if recoverable", "GPU authorization"],
       "outputs": ["five-variant LOL evaluation under a declared split"],
@@ -180,7 +191,7 @@
       "review_ids": ["Table 2"],
       "priority": 4,
       "training_runs": 0,
-      "estimated_card_hours": "0.5-1.0 planning allowance",
+      "estimated_card_hours": "not set; measure warmup throughput after device selection",
       "reuse_basis": "Candidate parameter/MAC profile is CPU-verified; GPU latency is not.",
       "required_material": ["exact model version", "RTX 4090 or explicitly selected card", "timing script and warmup/repetition protocol", "GPU authorization"],
       "outputs": ["device-specific measured latency with environment and input-size record"],
@@ -198,8 +209,8 @@
       "status": "needs-material"
     }
   ],
-  "complete_run_count_if_all_current_numeric_claims_are_preserved": 12,
-  "complete_run_count_note": "Two controlled baseline runs plus five SICE ablation runs and five LOL ablation runs. This excludes any optional real-noise experiment and additional random seeds.",
+  "optional_scenario_run_count_upper_bound": 12,
+  "optional_scenario_run_count_note": "Up to two controlled comparison runs plus five SICE and five LOL variants; this does not fully address noise, fairness, detector generalization, or submission provenance. Reuse a full-model run only if data, protocol, split, objective, schedule, and evaluation match exactly. The current main.py and ablation.py protocols differ, so reuse is not assumed.",
   "gpu_authorization": {
     "autodl": "off",
     "budget_hours": 0,

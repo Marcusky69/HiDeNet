@@ -87,11 +87,11 @@ exp5_full: {'use_n_net': True, 'use_multiscale': True, 'use_hierarchical_fusion'
 用 revision runner 对外部 `source_root` 执行候选 `list`、CPU smoke train、`reload_eval` 后的摘要：
 
 ```text
-PREFLIGHT True manifest_entries 11 errors []
+PREFLIGHT True manifest_entries 14 manifest_sha256 5380b80b0733880c03df728f07465e6cc585a43a682288a672e0796dc6bfbfd5 errors []
 PLAN True [('peerj-ablation-list', 'ready'), ('peerj-ablation-cpu-smoke-train', 'ready'), ('peerj-ablation-cpu-smoke-reload-eval', 'ready')]
 RUN True {'peerj-ablation-cpu-smoke-reload-eval': 'complete', 'peerj-ablation-cpu-smoke-train': 'complete', 'peerj-ablation-list': 'complete'} None
 STATUS [('peerj-ablation-cpu-smoke-reload-eval', 'complete', True, True), ('peerj-ablation-cpu-smoke-train', 'complete', True, True), ('peerj-ablation-list', 'complete', True, True)]
-EXPORT .../candidate-ablation-cpu-smoke.zip sha256 6e6ab3fef7a9c7835769cc0d5e0f3fab0d05b4d5bb54c21ef2143d73302d7790 files 16
+EXPORT .../candidate-ablation-cpu-smoke.zip sha256 88ad2f258b4ba970c205ab8574523576479cc6e1f1928402db2b036f3006a4be file_count 16
 unzip -t: No errors detected in compressed data.
 ```
 
@@ -102,8 +102,12 @@ unzip -t: No errors detected in compressed data.
 最近一次代码检查：
 
 ```text
-..............                                                           [100%]
-14 passed, 1 warning in 2.97s
+......................                                                   [100%]
+22 passed, 1 warning in 6.90s
 ```
 
 唯一 warning 仍是相同图像计算 PSNR 时的预期除零（结果 `+∞`）。候选 LPIPS eval 还产生 torchvision `pretrained` 弃用与 LPIPS `torch.load(weights_only=False)` 上游警告；均未影响退出码或 smoke 结果。CPU venv 已确认加载正确，CUDA 不可用，AutoDL 保持关机。
+
+## External candidate interruption boundary
+
+The candidate runner invokes each variant separately and records its `model.pth` only after validating the non-empty state dict and SHA-256. On `resume`, a completed variant is skipped only while that checkpoint hash still matches; changed or missing checkpoints are retrained. If a timeout interrupts a variant, earlier validated variants remain reusable, but the interrupted variant restarts at epoch 1. The candidate does not save optimizer, scheduler, epoch cursor, or RNG state; **no within-variant or optimizer/RNG resume is supported or claimed**. Full GPU candidate execution remains disabled. The reload/evaluation task verifies training checkpoint hashes before launching and writes its report to a fresh separate directory.

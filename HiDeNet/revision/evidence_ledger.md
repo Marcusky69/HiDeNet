@@ -68,19 +68,19 @@ The original numeric comparisons and the full comment-to-manuscript crosswalk re
 
 | Row | Public source classification | Neutral evidence summary / gap |
 |---|---|---|
-| SDD | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| STAR | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| MBLLEN | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| RetinexNet | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| GLADNet | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| KinD | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| DRBN | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| URetinexNet | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| ZeroDCE | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| RRDNet | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| RUAS | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| SCI | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
-| EnlightenGAN | Literature-report only | No local checkpoint, prediction archive, or evaluation record. |
+| SDD | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| STAR | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| MBLLEN | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| RetinexNet | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| GLADNet | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| KinD | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| DRBN | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| URetinexNet | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| ZeroDCE | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| RRDNet | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| RUAS | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| SCI | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
+| EnlightenGAN | Manuscript-reported / source unverified | No traceable original citation/result, local checkpoint, prediction archive, or evaluation record. |
 | PairLIE | Archive-prediction sample verified; CSV-only row re-mean | Two LOL archives are separate sources; CPU replay/load evidence exists for both weights. Full-image metric recomputation remains pending. |
 | HiDeNet | Candidate-source code verified; submission run provenance missing | Candidate source is available, but no submission checkpoint, corresponding code SHA, actual training command, log, or data manifest links it to the manuscript row. |
 
@@ -88,8 +88,8 @@ The original numeric comparisons and the full comment-to-manuscript crosswalk re
 
 | Row | Public source classification | Neutral evidence summary / gap |
 |---|---|---|
-| Zero-DCE | Literature/source report only | No common profiling source, checkpoint/version, timing procedure, or hardware record. |
-| URetinexNet | Literature/source report only | No common profiling source, checkpoint/version, timing procedure, or hardware record. |
+| Zero-DCE | Manuscript-reported / source unverified | No traceable original citation/result, common profiling source, checkpoint/version, timing procedure, or hardware record. |
+| URetinexNet | Manuscript-reported / source unverified | No traceable original citation/result, common profiling source, checkpoint/version, timing procedure, or hardware record. |
 | PairLIE | Historical row untraced; current supplied source profiled separately | Available code and manuscript row are not linked by provenance; operation-count convention and latency remain unresolved. |
 | HiDeNet | Candidate-source profile verified; submission row not proven | Candidate source is 1,250,615 parameters and 15.5855 GMAC for 256×256 Conv2d only. The manuscript's model/checkpoint and runtime remain untraced; candidate documentation uses MACs, so unit equivalence is not assumed. |
 
@@ -97,11 +97,11 @@ The original numeric comparisons and the full comment-to-manuscript crosswalk re
 
 | Row | Candidate implementation | Historical result source classification |
 |---|---|---|
-| Baseline | Flags match; 487,900 parameters | Manuscript-reported only; no historic checkpoint, prediction, split manifest, or log. |
-| N-net | Flags match; 602,207 parameters | Manuscript-reported only; no historic checkpoint, prediction, split manifest, or log. |
-| MultiScaleBlock | Flags match; 1,238,199 parameters | Manuscript-reported only; no historic checkpoint, prediction, split manifest, or log. |
-| HierarchicalFusion | Flags match; 614,623 parameters | Manuscript-reported only; no historic checkpoint, prediction, split manifest, or log. |
-| Full | Flags match; 1,250,615 parameters | Manuscript-reported only; no historic checkpoint, prediction, split manifest, or log. |
+| Baseline | Flags match; 487,900 parameters | Manuscript-reported / source unverified; no historic checkpoint, prediction, split manifest, or log. |
+| N-net | Flags match; 602,207 parameters | Manuscript-reported / source unverified; no historic checkpoint, prediction, split manifest, or log. |
+| MultiScaleBlock | Flags match; 1,238,199 parameters | Manuscript-reported / source unverified; no historic checkpoint, prediction, split manifest, or log. |
+| HierarchicalFusion | Flags match; 614,623 parameters | Manuscript-reported / source unverified; no historic checkpoint, prediction, split manifest, or log. |
+| Full | Flags match; 1,250,615 parameters | Manuscript-reported / source unverified; no historic checkpoint, prediction, split manifest, or log. |
 
 ## Reusable PairLIE checks
 
@@ -122,11 +122,11 @@ Metric implementation: RGB decode; PSNR/SSIM resized to the reference dimensions
 | Item | Supported without new full training | Remaining boundary |
 |---|---|---|
 | Editor / R1 | Equation/notation/language and research-gap revisions can be made after the manuscript body is available. | Exact manuscript locations are not present in the attachment; candidate config is not proof of submission settings. |
-| R2-1 / R2-6 | Narrow claims to what the documented intensity-view protocol supports; disclose the absence of independent sensor-noise evidence. | No sensor-noise training/evaluation set or submission checkpoint. |
+| R2-1 / R2-6 | Distinguish `main.py` same-scene distinct-file pairs from `ablation.py` same-image photometric views. Only the photometric transform is verified not to add independent sensor noise; do not infer noise dependence for historical distinct captures without capture metadata. | No capture metadata for historical pairs, submission checkpoint, or independent sensor-noise evaluation set. |
 | R2-2 | Report the two training protocols and archive histories separately. | No verified same-protocol HiDeNet/PairLIE comparison. |
 | R2-3 | Candidate implementation and switches can be checked on CPU. | Historical five-variant scores remain unverified; complete preservation of the claim needs historic artifacts or new runs. |
 | R2-4 | Use only a small clearly illustrative enhancement case; remove unsupported quantitative detection claims and broad generalizations. | No traceable detection set, annotation, detector identity/version/weights, or raw detections. |
-| R2-5 | Candidate architecture and loss implementation can be described with source hashes. | Cannot establish those files generated the submitted weights/results without submission code SHA and run provenance. |
+| R2-5 | The comment asks for N/L/R layer counts, channel dimensions, training details, and reconciliation of loss weights between Algorithm 1 and prose. Candidate-source details can be described with hashes, explicitly as candidate evidence. | Cannot establish those files generated submitted weights/results without submission code SHA, run provenance, or the complete manuscript/training record needed to reconcile the submitted description. |
 
 ## PairLIE full-image re-evaluation inputs
 
