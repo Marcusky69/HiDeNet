@@ -32,7 +32,9 @@ TRAINING_PROTOCOLS = {
     "ablation.py": "photometric_two_views",
 }
 TASK_KINDS = {"evaluate_archives", "replay_weights", "train", "train_smoke", "external_ablation"}
-EXTERNAL_ABLATION_OPERATIONS = {"list", "cpu_smoke", "resumable_train", "reload_eval"}
+EXTERNAL_ABLATION_OPERATIONS = {"list", "cpu_smoke", "resumable_train", "reload_eval", "controlled_eval"}
+EXTERNAL_EVAL_OPERATIONS = {"reload_eval", "controlled_eval"}
+EXTERNAL_GPU_OPERATIONS = {"resumable_train", "controlled_eval"}
 EXTERNAL_TRAIN_OPERATIONS = {"cpu_smoke", "resumable_train"}
 RESUMABLE_STOP = 75
 
@@ -168,8 +170,8 @@ def _external_model_errors(task, source_root, settings):
     model = settings.get("model")
     if model is None:
         return []
-    if task.get("operation") != "resumable_train":
-        return [f"{task['id']}: a model override is supported by resumable_train only"]
+    if task.get("operation") not in EXTERNAL_GPU_OPERATIONS:
+        return [f"{task['id']}: a model override is supported by resumable_train and controlled_eval only"]
     if not isinstance(model, dict) or not model.get("file") or not model.get("sha256"):
         return [f"{task['id']}: model override requires file and sha256"]
     path = _candidate_path(source_root, model["file"])
@@ -178,6 +180,31 @@ def _external_model_errors(task, source_root, settings):
     if _sha256(path) != model["sha256"]:
         return [f"{task['id']}: model file SHA-256 differs from the configured value: {path}"]
     return []
+
+
+def _controlled_eval_splits(task):
+    return task.get("splits") or ["val", "test"]
+
+
+def _controlled_eval_errors(task, source_root, settings):
+    """Held-out manifests must match the low and reference directories one to one before any prediction is exported."""
+    from . import external_controlled_eval as controlled
+
+    errors = []
+    evaluation = settings.get("evaluation") or {}
+    if evaluation.get("checkpoint") != "final_epoch" or not isinstance(evaluation.get("enhancement_gamma"), (int, float)):
+        errors.append(f"{task['id']}: controlled_eval requires evaluation.checkpoint final_epoch and a numeric enhancement_gamma")
+    data = {key: _candidate_path(source_root, value) for key, value in (settings.get("data") or {}).items()
+            if key != "train_manifest_exclude_flag"}
+    for split in _controlled_eval_splits(task):
+        if split not in {"val", "test"}:
+            errors.append(f"{task['id']}: unknown evaluation split: {split}")
+            continue
+        try:
+            controlled.check_split(split, *controlled.split_paths(data, split))
+        except controlled.EvalError as error:
+            errors.append(f"{task['id']}: {error}")
+    return errors
 
 
 def _controlled_comparison_errors(config):
@@ -276,9 +303,9 @@ def _external_ablation_errors(config):
         except Exception as error:
             errors.append(f"{task['id']}: cannot read external ablation config: {error}")
             continue
-        if operation == "resumable_train" and float(config.get("gpu_budget_hours", 0)) > 0:
+        if operation in EXTERNAL_GPU_OPERATIONS and float(config.get("gpu_budget_hours", 0)) > 0:
             if settings.get("device") in (None, "auto") or task.get("execution_device") != settings.get("device"):
-                errors.append(f"{task['id']}: resumable_train requires an explicit device matching execution_device")
+                errors.append(f"{task['id']}: {operation} requires an explicit device matching execution_device")
         elif settings.get("device") != "cpu" or task.get("execution_device") != "cpu":
             errors.append(f"{task['id']}: external ablation tasks must use CPU while gpu_budget_hours is 0")
         output_value = settings.get("output_dir")
@@ -304,7 +331,7 @@ def _external_ablation_errors(config):
                 errors.append(f"{task['id']}: cpu_smoke requires exactly one training image in {train_dir}")
             if not isinstance(training.get("patch_size"), int) or training["patch_size"] < 3:
                 errors.append(f"{task['id']}: cpu_smoke patch_size must be at least 3")
-        if task.get("operation") in EXTERNAL_TRAIN_OPERATIONS | {"reload_eval"}:
+        if task.get("operation") in EXTERNAL_TRAIN_OPERATIONS | EXTERNAL_EVAL_OPERATIONS:
             errors.extend(_external_data_overlap_errors(task["id"], source_root, settings))
             external_paths = _external_data_paths(source_root, settings)
             test_dir = external_paths["test_low"]
@@ -313,6 +340,8 @@ def _external_ablation_errors(config):
                 errors.append(f"{task['id']}: external evaluation requires test and reference images")
             if data.get("train_manifest"):
                 errors.extend(_external_manifest_errors(task["id"], source_root, settings))
+        if operation == "controlled_eval":
+            errors.extend(_controlled_eval_errors(task, source_root, settings))
         errors.extend(_external_model_errors(task, source_root, settings))
     errors.extend(_controlled_comparison_errors(config))
     return errors
@@ -388,8 +417,9 @@ def _config_errors(config):
                 errors.append(f"{task_id} must use the external ablation.py entry point")
             if task.get("operation") not in EXTERNAL_ABLATION_OPERATIONS:
                 errors.append(f"{task_id} operation must be one of {sorted(EXTERNAL_ABLATION_OPERATIONS)}")
-            if task.get("execution_device") != "cpu":
-                errors.append(f"{task_id} external ablation tasks are CPU-only")
+            gpu_allowed = task.get("operation") in EXTERNAL_GPU_OPERATIONS and float(config.get("gpu_budget_hours", 0)) > 0
+            if task.get("execution_device") != "cpu" and not gpu_allowed:
+                errors.append(f"{task_id} external ablation tasks are CPU-only without a GPU budget")
             if protocols.get("ablation.py") != "photometric_two_views":
                 errors.append("training_protocols must identify ablation.py as photometric_two_views")
             source_root, config_path = _external_task_paths(config, task)
@@ -404,7 +434,7 @@ def _config_errors(config):
             if not config_path.is_file():
                 errors.append(f"{task_id} external config does not exist: {config_path}")
     for task in config.get("tasks", []):
-        if task.get("kind") == "external_ablation" and task.get("operation") == "reload_eval":
+        if task.get("kind") == "external_ablation" and task.get("operation") in EXTERNAL_EVAL_OPERATIONS:
             preceding_smoke = any(
                 previous.get("kind") == "external_ablation"
                 and previous.get("operation") in EXTERNAL_TRAIN_OPERATIONS
@@ -456,14 +486,15 @@ def _asset_paths(config):
                         if not {".git", "__pycache__", ".pytest_cache", "results"}.intersection(path.parts):
                             assets.add(path.resolve())
             assets.add(config_path)
-            if task.get("operation") in EXTERNAL_TRAIN_OPERATIONS | {"reload_eval"}:
+            if task.get("operation") in EXTERNAL_TRAIN_OPERATIONS | EXTERNAL_EVAL_OPERATIONS:
                 try:
                     import yaml
                     _, _, settings = _external_ablation_settings(config, task)
                     for data_dir in _external_data_paths(source_root, settings).values():
                         assets.update(_image_files(data_dir))
-                    if settings["data"].get("train_manifest"):
-                        assets.add(_candidate_path(source_root, settings["data"]["train_manifest"]))
+                    for key in ("train_manifest", "val_manifest", "test_manifest"):
+                        if settings["data"].get(key):
+                            assets.add(_candidate_path(source_root, settings["data"][key]))
                     if settings.get("model"):
                         assets.add(_candidate_path(source_root, settings["model"]["file"]))
                 except Exception:
@@ -531,6 +562,8 @@ def _code_identity():
         HIDENET_DIR / "main.py",
         HIDENET_DIR / "eval.py",
         HIDENET_DIR / "revision" / "metrics.py",
+        HIDENET_DIR / "revision" / "external_resumable_train.py",
+        HIDENET_DIR / "revision" / "external_controlled_eval.py",
     ]
     parts = []
     for source in source_files:
@@ -575,7 +608,7 @@ def _preflight(config, manifest, manifest_errors, identity, fingerprints):
     blocked = []
     needs_lpips = any(
         task["kind"] == "evaluate_archives"
-        or (task["kind"] == "external_ablation" and task.get("operation") == "reload_eval")
+        or (task["kind"] == "external_ablation" and task.get("operation") in EXTERNAL_EVAL_OPERATIONS)
         for task in config["tasks"]
     )
     try:
@@ -1385,37 +1418,70 @@ def _external_ablation_task(config, task, entry, fingerprint, deadline, state, s
                            and candidate.get("source_root") == task.get("source_root")
                            and candidate.get("config_path") == task.get("config_path")), None)
         if train_task is None:
-            raise RunnerError("reload_eval requires a preceding matching training task")
+            raise RunnerError(f"{operation} requires a preceding matching training task")
         train_entry = state["tasks"][train_task["id"]]
         completed = train_entry.get("completed_experiments", {})
         for name in names:
             record = completed.get(name, {})
             path = Path(record.get("path", ""))
             if train_entry.get("status") != "complete" or not path.is_file() or record.get("sha256") != _sha256(path):
-                raise RunnerError(f"reload_eval requires a fresh verified training checkpoint for {name}")
+                raise RunnerError(f"{operation} requires a fresh verified training checkpoint for {name}")
         entry["training_dependency"] = {"task_id": train_task["id"],
                                         "checkpoints": {name: completed[name]["sha256"] for name in names}}
         entry["artifacts"] = []
         entry.pop("output_files", None)
-        eval_dir = work / "external_ablation_eval" / f"{log_name}-{fingerprint[:12]}-{time.time_ns()}"
-        eval_dir.mkdir(parents=True)
-        for name in names:
-            target = eval_dir / name / "model.pth"
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(completed[name]["path"], target)
-        runtime_config = eval_dir / "runtime.yml"
-        runtime_settings = dict(settings)
-        runtime_settings["output_dir"] = str(eval_dir)
-        runtime_config.write_text(yaml.safe_dump(runtime_settings, sort_keys=False), encoding="utf-8")
-        command = [sys.executable, "-u", str(source_root / task["entry_point"]), "--config", str(runtime_config), "--stage", "eval", "--experiment", *names]
-        run(command)
-        report_name = "table3.csv" if set(names) == set(experiments) else "table3_" + "_".join(names) + ".csv"
-        report = eval_dir / report_name
-        if not report.is_file() or report.stat().st_size == 0:
-            raise RunnerError(f"reload_eval did not produce the expected report: {report_name}")
-        archive_path = Path("external_ablation_eval") / log_name / report_name
-        _remember_artifact(entry, report, archive_path)
-        output_files.append(report)
+        if operation == "controlled_eval":
+            if train_task.get("operation") != "resumable_train":
+                raise RunnerError("controlled_eval requires a resumable_train task so the final epoch can be verified")
+            eval_dir = work / "controlled_eval" / f"{log_name}-{fingerprint[:12]}"
+            shutil.rmtree(eval_dir, ignore_errors=True)
+            eval_dir.mkdir(parents=True)
+            runtime_config = eval_dir / "runtime.yml"
+            runtime_settings = dict(settings)
+            runtime_settings["data"] = {
+                key: value if key == "train_manifest_exclude_flag" else str(_candidate_path(source_root, value))
+                for key, value in settings["data"].items()}
+            if settings.get("model"):
+                runtime_settings["model"] = {**settings["model"],
+                                             "file": str(_candidate_path(source_root, settings["model"]["file"]))}
+            runtime_config.write_text(yaml.safe_dump(runtime_settings, sort_keys=False), encoding="utf-8")
+            for name in names:
+                checkpoint = Path(completed[name]["path"])
+                variant_dir = eval_dir / name
+                command = [sys.executable, "-u", str(Path(__file__).with_name("external_controlled_eval.py")),
+                           "--source-root", str(source_root), "--config", str(runtime_config), "--experiment", name,
+                           "--checkpoint", str(checkpoint), "--checkpoint-sha256", completed[name]["sha256"],
+                           "--train-state", str(checkpoint.with_name("train_state.pt")),
+                           "--output-dir", str(variant_dir), "--splits", *_controlled_eval_splits(task)]
+                run(command)
+                archive_dir = Path("controlled_eval") / log_name / name
+                produced = [variant_dir / "summary.json", variant_dir / "per_image.csv"]
+                produced += sorted((variant_dir / "predictions").rglob("*.png"))
+                if not produced[0].is_file() or len(produced) < 3:
+                    raise RunnerError(f"controlled_eval did not produce a summary and predictions for {name}")
+                for path in produced:
+                    _remember_artifact(entry, path, archive_dir / path.relative_to(variant_dir))
+                output_files.extend(produced[:2])
+        else:
+            eval_dir = work / "external_ablation_eval" / f"{log_name}-{fingerprint[:12]}-{time.time_ns()}"
+            eval_dir.mkdir(parents=True)
+            for name in names:
+                target = eval_dir / name / "model.pth"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(completed[name]["path"], target)
+            runtime_config = eval_dir / "runtime.yml"
+            runtime_settings = dict(settings)
+            runtime_settings["output_dir"] = str(eval_dir)
+            runtime_config.write_text(yaml.safe_dump(runtime_settings, sort_keys=False), encoding="utf-8")
+            command = [sys.executable, "-u", str(source_root / task["entry_point"]), "--config", str(runtime_config), "--stage", "eval", "--experiment", *names]
+            run(command)
+            report_name = "table3.csv" if set(names) == set(experiments) else "table3_" + "_".join(names) + ".csv"
+            report = eval_dir / report_name
+            if not report.is_file() or report.stat().st_size == 0:
+                raise RunnerError(f"reload_eval did not produce the expected report: {report_name}")
+            archive_path = Path("external_ablation_eval") / log_name / report_name
+            _remember_artifact(entry, report, archive_path)
+            output_files.append(report)
 
     log_path.write_text("\n".join(log_lines), encoding="utf-8")
     _remember_artifact(entry, log_path)
@@ -1463,7 +1529,7 @@ def _plan(config, manifest, identity, fingerprints, preflight):
 
 
 def _external_dependencies_valid(config, task, entry, state):
-    if task.get("kind") != "external_ablation" or task.get("operation") != "reload_eval":
+    if task.get("kind") != "external_ablation" or task.get("operation") not in EXTERNAL_EVAL_OPERATIONS:
         return True
     dependency = entry.get("training_dependency") or {}
     train_entry = state.get("tasks", {}).get(dependency.get("task_id"), {})

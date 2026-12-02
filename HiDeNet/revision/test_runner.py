@@ -725,3 +725,175 @@ def test_lol_split_holds_out_validation_scenes_and_flags_test_scene_reuse(tmp_pa
     assert [(row["name"], row["test_images_in_scene"]) for row in parts["excluded"]] == [("1.png", "100.png"), ("2.png", "100.png")]
     counts = lol_split.materialize(tmp_path / "lol", parts, tmp_path / "data")
     assert counts == {"test_low": 2, "test_reference": 2, "train_low": 6, "val_low": 4, "val_reference": 4}
+
+
+TRIPLE_SOURCE = FAKE_RESUMABLE_SOURCE.replace(
+    "        return self.out(torch.relu(self.layer(image)))",
+    "        value = torch.sigmoid(self.out(torch.relu(self.layer(image))))\n        return value, value, image",
+).replace("model(first) - second", "model(first)[0] - second").replace("model(second) - first", "model(second)[0] - first")
+TRIPLE_OTHER = (
+    "import torch\nclass net(torch.nn.Module):\n    def __init__(self):\n        super().__init__()\n"
+    "        self.only = torch.nn.Conv2d(3, 3, 1)\n    def forward(self, image):\n"
+    "        value = torch.sigmoid(self.only(image))\n        return value, value, image\n")
+
+
+def test_controlled_eval_exports_and_scores_both_networks_with_one_rule_set(tmp_path):
+    yaml = pytest.importorskip("yaml")
+    pytest.importorskip("lpips")
+    import csv
+    import hashlib
+
+    from revision import external_controlled_eval as controlled
+
+    if not (Path(torch.hub.get_dir()) / "checkpoints" / "alexnet-owt-7be5be79.pth").is_file():
+        pytest.skip("LPIPS needs pre-downloaded AlexNet weights (set TORCH_HOME)")
+
+    def digest(path):
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    source = tmp_path / "source"
+    (source / "configs").mkdir(parents=True)
+    (source / "ablation.py").write_text(TRIPLE_SOURCE, encoding="utf-8")
+    other = tmp_path / "other_net.py"
+    other.write_text(TRIPLE_OTHER, encoding="utf-8")
+    random_state = np.random.RandomState(0)
+    data = {}
+    for split, count in (("train", 2), ("val", 2), ("test", 3)):
+        rows = []
+        for kind in ("low", "reference"):
+            if split == "train" and kind == "reference":
+                continue
+            folder = tmp_path / f"{split}_{kind}"
+            folder.mkdir()
+            data[f"{split}_{kind}"] = str(folder)
+            for index in range(count):
+                Image.fromarray(random_state.randint(0, 255, (48, 64, 3), dtype=np.uint8)).save(folder / f"{index}.png")
+        for index in range(count):
+            row = {"name": f"{index}.png", "low_sha256": digest(tmp_path / f"{split}_low" / f"{index}.png"),
+                   "width": 64, "height": 48}
+            if split != "train":
+                row["reference_sha256"] = digest(tmp_path / f"{split}_reference" / f"{index}.png")
+            rows.append(row)
+        with (tmp_path / f"{split}.csv").open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+        data[f"{split}_manifest"] = str(tmp_path / f"{split}.csv")
+    base = {
+        "device": "cpu", "seed": 7, "output_dir": str(tmp_path / "unused-output"), "data": data,
+        "training": {"epochs": 2, "batch_size": 1, "patch_size": 8, "workers": 0, "learning_rate": 0.01,
+                     "lr_step_epochs": 1, "lr_multiplier": 0.5, "exposure_range": [0.6, 1.4], "gamma_range": [0.8, 1.2],
+                     "loss_weights": {"proxy": 2}},
+        "evaluation": {"enhancement_gamma": 0.14, "checkpoint": "final_epoch"},
+    }
+    settings = {
+        "reference": {**base, "model": {"file": str(other), "sha256": digest(other)}, "experiments": {"reference_net": {}}},
+        "candidate": {**base, "experiments": {"small": {"width": 2}}},
+    }
+    for name, value in settings.items():
+        (source / "configs" / f"{name}.yml").write_text(yaml.safe_dump(value), encoding="utf-8")
+
+    def task(task_id, name, operation):
+        return {"id": task_id, "kind": "external_ablation", "entry_point": "ablation.py", "source_root": str(source),
+                "config_path": f"configs/{name}.yml", "operation": operation, "execution_device": "cpu"}
+
+    config = {
+        "run_id": "controlled-eval", "data_root": str(tmp_path), "work_dir": str(tmp_path / "work"), "device": "cpu",
+        "gpu_budget_hours": 0, "pairing_mode": "photometric_two_views", "training_exposure": 1.0,
+        "training_gamma": 1.0, "inference_gamma": 0.14,
+        "training_protocols": {"main.py": "same_directory_distinct_files", "ablation.py": "photometric_two_views"},
+        "controlled_comparisons": [["train-reference", "train-candidate"]],
+        "tasks": [task("train-reference", "reference", "resumable_train"), task("train-candidate", "candidate", "resumable_train"),
+                  task("eval-reference", "reference", "controlled_eval"), task("eval-candidate", "candidate", "controlled_eval")],
+    }
+    config_path = tmp_path / "run.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    assert runner._external_ablation_errors(config) == []
+    assert runner._command(runner._parser().parse_args(["run", "--config", str(config_path)])) == 0
+    state = json.loads((tmp_path / "work" / "state.json").read_text())
+
+    if metrics.calculate_lpips.model is None:
+        import lpips
+        metrics.calculate_lpips.model = lpips.LPIPS(net="alex", verbose=False).eval().cpu()
+    summaries = {}
+    for task_id, name in (("eval-reference", "reference_net"), ("eval-candidate", "small")):
+        entry = state["tasks"][task_id]
+        assert entry["status"] == "complete"
+        summary_path = next(Path(item["path"]) for item in entry["artifacts"] if item["path"].endswith("summary.json"))
+        summary = summaries[task_id] = json.loads(summary_path.read_text())
+        assert {split: values["n"] for split, values in summary["splits"].items()} == {"val": 2, "test": 3}
+        trained = state["tasks"][task_id.replace("eval", "train")]["completed_experiments"][name]
+        assert summary["checkpoint"] == {"file": "model.pth", "sha256": trained["sha256"], "load": "strict",
+                                         "epoch": 2, "selection": "final_epoch"}
+        with (summary_path.parent / "per_image.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        assert [(row["split"], row["name"]) for row in rows] == [("val", "0.png"), ("val", "1.png"), ("test", "0.png"),
+                                                               ("test", "1.png"), ("test", "2.png")]
+        for row in rows:
+            prediction = summary_path.parent / row["prediction"]
+            assert Image.open(prediction).size == (64, 48) and digest(prediction) == row["prediction_sha256"]
+            expected = metrics.evaluate_pair(prediction, tmp_path / f"{row['split']}_reference" / row["name"])
+            assert float(row["psnr"]) == pytest.approx(expected["psnr"]) and float(row["lpips_alex"]) == pytest.approx(expected["lpips_alex"])
+        assert summary["splits"]["test"]["psnr"] == pytest.approx(np.mean([float(r["psnr"]) for r in rows if r["split"] == "test"]))
+    assert summaries["eval-reference"]["protocol"] == summaries["eval-candidate"]["protocol"]
+    assert summaries["eval-reference"]["model"]["sha256"] == digest(other)
+    assert summaries["eval-reference"]["model"]["sha256"] != summaries["eval-candidate"]["model"]["sha256"]
+
+    assert runner._command(runner._parser().parse_args(["export", "--config", str(config_path)])) == 0
+    archive = next((tmp_path / "work" / "export").glob("*.zip"))
+    names = zipfile.ZipFile(archive).namelist()
+    assert sum(name.startswith("controlled_eval/eval-candidate/small/predictions/test/") for name in names) == 3
+    assert any(name.endswith("eval-reference/reference_net/per_image.csv") for name in names)
+
+    # Every mismatch stops the evaluation with an explicit error.
+    reference_run = Path(state["tasks"]["train-reference"]["completed_experiments"]["reference_net"]["path"])
+    candidate_run = Path(state["tasks"]["train-candidate"]["completed_experiments"]["small"]["path"])
+    runtime = tmp_path / "runtime.yml"
+    runtime.write_text(yaml.safe_dump(settings["candidate"]), encoding="utf-8")
+
+    def evaluate(checkpoint, train_state=None, epochs=None):
+        if epochs:
+            runtime.write_text(yaml.safe_dump({**settings["candidate"], "training": {**base["training"], "epochs": epochs}}))
+        return controlled.main(["--source-root", str(source), "--config", str(runtime), "--experiment", "small",
+                                "--checkpoint", str(checkpoint), "--checkpoint-sha256", digest(checkpoint),
+                                "--train-state", str(train_state or checkpoint.with_name("train_state.pt")),
+                                "--output-dir", str(tmp_path / "direct")])
+
+    assert evaluate(candidate_run) == 0
+    assert evaluate(reference_run, candidate_run.with_name("train_state.pt")) == 4  # another network's checkpoint
+    assert evaluate(candidate_run, epochs=3) == 4  # not the final epoch
+    runtime.write_text(yaml.safe_dump(settings["candidate"]), encoding="utf-8")
+
+    def split_error(match):
+        with pytest.raises(controlled.EvalError, match=match):
+            controlled.check_split("test", tmp_path / "test.csv", tmp_path / "test_low", tmp_path / "test_reference")
+
+    moved = tmp_path / "moved.png"
+    (tmp_path / "test_reference" / "2.png").rename(moved)
+    split_error("reference image.s. listed in the manifest are missing")
+    assert any("are missing" in error for error in runner._external_ablation_errors(config))
+    moved.rename(tmp_path / "test_reference" / "2.png")
+    Image.open(tmp_path / "test_low" / "0.png").save(tmp_path / "test_low" / "9.png")
+    split_error("not in the manifest")
+    (tmp_path / "test_low" / "9.png").unlink()
+    original = (tmp_path / "test_reference" / "1.png").read_bytes()
+    Image.fromarray(np.zeros((32, 64, 3), dtype=np.uint8)).save(tmp_path / "test_reference" / "1.png")
+    split_error("differs from the manifest SHA-256")
+    (tmp_path / "test_reference" / "1.png").write_bytes(original)
+    manifest_text = (tmp_path / "test.csv").read_text()
+    (tmp_path / "test.csv").write_text(manifest_text.replace(",64,48", ",64,32", 1))
+    split_error("size .* differs from the manifest")
+    (tmp_path / "test.csv").write_text(manifest_text + manifest_text.splitlines()[1] + "\n")
+    split_error("duplicate names")
+
+
+def test_gpu_device_for_external_tasks_needs_a_budget():
+    def errors(budget):
+        config = {"work_dir": "/tmp/outside", "data_root": "/tmp", "pairing_mode": "photometric_two_views",
+                  "training_exposure": 1.0, "training_gamma": 1.0, "inference_gamma": 0.14, "gpu_budget_hours": budget,
+                  "device": "cuda:0", "training_protocols": {"ablation.py": "photometric_two_views"},
+                  "tasks": [{"id": "t", "kind": "external_ablation", "entry_point": "ablation.py", "source_root": "/tmp",
+                             "config_path": "/tmp/none.yml", "operation": "resumable_train", "execution_device": "cuda:0"}]}
+        return [error for error in runner._config_errors(config) if "CPU-only" in error]
+
+    assert errors(0) and not errors(4)

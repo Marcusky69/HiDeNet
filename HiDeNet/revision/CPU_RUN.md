@@ -132,3 +132,11 @@ All tensors of both resumed `model.pth` files (36 and 130 keys) are bitwise equa
 ## Archive metrics from images: two JPEG decoding protocols
 
 `evaluate_archives` now writes `per_image.csv` and per-archive image-derived means, and can score a second protocol in which JPEG inputs are decoded by an external `djpeg` (`alternate_jpeg_decoder`). On the full archives (15 + 15 + 150 predictions) the Pillow 12.3.0 / libjpeg-turbo decode differs from the archived CSV on SICE by +0.0206 dB PSNR and +0.0031 SSIM on average, while IJG libjpeg 9e `djpeg` matches the CSV PSNR/SSIM per image (|ΔPSNR| < 4e-6 dB). LPIPS behaves the opposite way (matches under Pillow, +0.0032 under IJG 9e), so both protocols are reported and neither is merged into the other. LOL inputs are PNG and agree under both.
+
+## Controlled LOL comparison: unified export and evaluation (CPU)
+
+`controlled_eval` (`external_controlled_eval.py`) exports predictions and scores them for any network class the
+external config names; rules, commands and the AutoDL layout are in `lol_controlled/README.md`. The CPU walk-through
+used seven LOL training-pool images (2 train, 2 "val", 3 "test", none from the held-out validation or test split),
+2 epochs per model, through `runner preflight / plan / run / export`: save weights, strict load, export PNG
+predictions, compute metrics, package. Its numbers only show that the pipeline runs.

@@ -2,13 +2,15 @@
 data:
   train_low: <PRIVATE_ROOT>/lol_controlled/data/train_low
   train_manifest: <PRIVATE_ROOT>/lol_controlled/manifests/train.csv
+  val_manifest: <PRIVATE_ROOT>/lol_controlled/manifests/val.csv
+  test_manifest: <PRIVATE_ROOT>/lol_controlled/manifests/test.csv
   val_low: <PRIVATE_ROOT>/lol_controlled/data/val_low
   val_reference: <PRIVATE_ROOT>/lol_controlled/data/val_reference
   test_low: <PRIVATE_ROOT>/lol_controlled/data/test_low
   test_reference: <PRIVATE_ROOT>/lol_controlled/data/test_reference
 
 output_dir: <PRIVATE_ROOT>/lol_controlled/outputs/pairlie_original
-device: cpu   # preflight only; set to cuda:0 together with gpu_budget_hours after authorization
+device: <DEVICE>
 seed: 123456789
 
 training:
