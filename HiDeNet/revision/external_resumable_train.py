@@ -49,7 +49,15 @@ def main(argv=None):
         settings["exposure_range"], settings["gamma_range"],
     )
     torch.manual_seed(seed)
-    model = ablation.net(**config["experiments"][args.experiment]).to(device)
+    if config.get("model"):
+        # Another network class under the same data, loss and schedule (e.g. the original PairLIE net).
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("controlled_model", config["model"]["file"])
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        model = module.net(**config["experiments"][args.experiment]).to(device)
+    else:
+        model = ablation.net(**config["experiments"][args.experiment]).to(device)
     random.seed(seed)
     torch.manual_seed(seed)
     generator = torch.Generator().manual_seed(seed)
@@ -62,6 +70,8 @@ def main(argv=None):
     args.output_dir.mkdir(parents=True, exist_ok=True)
     state_path = args.output_dir / "train_state.pt"
     identity = {"identity": args.identity, "experiment": args.experiment, "epochs": settings["epochs"]}
+    if config.get("model"):
+        identity["model_sha256"] = config["model"]["sha256"]
     epoch = 0
     history = []
     if state_path.is_file():

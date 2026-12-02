@@ -1,0 +1,100 @@
+{
+  "source": {
+    "splits": {
+      "our485": 485,
+      "eval15": 15
+    },
+    "root_layout": "our485/{low,high}, eval15/{low,high}"
+  },
+  "parameters": {
+    "seed": 123456789,
+    "val_fraction_of_scenes": 0.1,
+    "scene_threshold": 0.85,
+    "isolation_threshold": 0.75
+  },
+  "counts": {
+    "train": {
+      "images": 444,
+      "scene_groups": 209
+    },
+    "val": {
+      "images": 41,
+      "scene_groups": 23
+    },
+    "test": {
+      "images": 15,
+      "scene_groups": 14
+    }
+  },
+  "unique_files": {
+    "low": 500,
+    "reference": 414
+  },
+  "overlap_checks": {
+    "train_vs_val": {
+      "identical_low_files": 0,
+      "identical_reference_files": 0,
+      "shared_scene_groups": 0,
+      "max_reference_thumbnail_correlation": 0.7421,
+      "shared_file_names": 0
+    },
+    "train_vs_test": {
+      "identical_low_files": 0,
+      "identical_reference_files": 0,
+      "shared_scene_groups": 13,
+      "max_reference_thumbnail_correlation": 0.9997
+    },
+    "val_vs_test": {
+      "identical_low_files": 0,
+      "identical_reference_files": 0,
+      "shared_scene_groups": 0,
+      "max_reference_thumbnail_correlation": 0.6458
+    }
+  },
+  "official_split_scene_leak": {
+    "test_scene_groups_also_in_our485": 13,
+    "test_scene_groups": 14,
+    "our485_images_in_those_scenes": 24,
+    "train_images_flagged": [
+      "2.png",
+      "21.png",
+      "24.png",
+      "53.png",
+      "54.png",
+      "56.png",
+      "80.png",
+      "81.png",
+      "82.png",
+      "112.png",
+      "113.png",
+      "114.png",
+      "143.png",
+      "144.png",
+      "145.png",
+      "494.png",
+      "546.png",
+      "664.png",
+      "668.png",
+      "747.png",
+      "775.png",
+      "776.png",
+      "777.png",
+      "779.png"
+    ]
+  },
+  "materialized": {
+    "train_policy": "official",
+    "files": {
+      "test_low": 15,
+      "test_reference": 15,
+      "train_low": 444,
+      "val_low": 41,
+      "val_reference": 41
+    }
+  },
+  "manifest_sha256": {
+    "train.csv": "7123b5be63eea62eb63eb959cb51c4802d6605914ca7e42e1796294a39102aa1",
+    "val.csv": "dd7a6dd7bcf0c3e63a88cec5b1cb4ddb0b340684dca11d474a7a95d21dfb9f4b",
+    "test.csv": "0143240e84556ac92af028a2428d534240d9791f1cf8d7ad7ebba283b51980e6"
+  }
+}

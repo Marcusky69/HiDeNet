@@ -614,3 +614,109 @@ def test_external_resumable_train_matches_uninterrupted_reference_and_exports_pa
         sys.modules.pop("ablation", None)
     assert runner._command(parse(["run", "--config", str(config_path)])) == 0
     assert runner._command(parse(["export", "--config", str(config_path)])) == 0
+
+
+def test_controlled_comparison_preflight_and_model_override(tmp_path):
+    yaml = pytest.importorskip("yaml")
+    import csv
+    import hashlib
+
+    source = tmp_path / "source"
+    (source / "configs").mkdir(parents=True)
+    (source / "ablation.py").write_text(FAKE_RESUMABLE_SOURCE, encoding="utf-8")
+    other = tmp_path / "other_net.py"
+    other.write_text(
+        "import torch\nclass net(torch.nn.Module):\n    def __init__(self):\n        super().__init__()\n"
+        "        self.only = torch.nn.Conv2d(3, 3, 1)\n    def forward(self, image):\n        return self.only(image)\n",
+        encoding="utf-8")
+    keys = ("train_low", "val_low", "val_reference", "test_low", "test_reference")
+    folders = {key: tmp_path / key for key in keys}
+    for offset, folder in enumerate(folders.values()):
+        folder.mkdir()
+        for index in range(3):
+            Image.fromarray(np.full((8, 8, 3), 10 * offset + index, dtype=np.uint8)).save(folder / f"{index}.png")
+    manifest = tmp_path / "train.csv"
+    with manifest.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["name", "low_sha256"])
+        for path in sorted(folders["train_low"].iterdir()):
+            writer.writerow([path.name, hashlib.sha256(path.read_bytes()).hexdigest()])
+    base = {
+        "device": "cpu", "seed": 7, "output_dir": str(tmp_path / "unused-output"),
+        "data": {**{key: str(path) for key, path in folders.items()}, "train_manifest": str(manifest)},
+        "training": {"epochs": 2, "batch_size": 1, "patch_size": 8, "workers": 0, "learning_rate": 0.01,
+                     "lr_step_epochs": 1, "lr_multiplier": 0.5, "exposure_range": [0.6, 1.4], "gamma_range": [0.8, 1.2],
+                     "loss_weights": {"proxy": 2}},
+        "evaluation": {"enhancement_gamma": 0.14},
+    }
+    reference = {**base, "model": {"file": str(other), "sha256": hashlib.sha256(other.read_bytes()).hexdigest()},
+                 "experiments": {"reference_net": {}}}
+    candidate = {**base, "experiments": {"small": {"width": 2}}}
+
+    def write(reference_settings, candidate_settings):
+        (source / "configs" / "reference.yml").write_text(yaml.safe_dump(reference_settings), encoding="utf-8")
+        (source / "configs" / "candidate.yml").write_text(yaml.safe_dump(candidate_settings), encoding="utf-8")
+
+    def task(task_id, name):
+        return {"id": task_id, "kind": "external_ablation", "entry_point": "ablation.py", "source_root": str(source),
+                "config_path": f"configs/{name}.yml", "operation": "resumable_train", "execution_device": "cpu"}
+
+    config = {
+        "run_id": "controlled", "data_root": str(tmp_path), "work_dir": str(tmp_path / "work"), "device": "cpu",
+        "gpu_budget_hours": 0, "pairing_mode": "photometric_two_views", "training_exposure": 1.0,
+        "training_gamma": 1.0, "inference_gamma": 0.14,
+        "training_protocols": {"main.py": "same_directory_distinct_files", "ablation.py": "photometric_two_views"},
+        "controlled_comparisons": [["reference", "candidate"]],
+        "tasks": [task("reference", "reference"), task("candidate", "candidate")],
+    }
+    write(reference, candidate)
+    assert runner._external_ablation_errors(config) == []
+
+    write(reference, {**candidate, "training": {**base["training"], "epochs": 3}})
+    assert any("training settings differ" in error for error in runner._external_ablation_errors(config))
+    write({**reference, "model": {**reference["model"], "sha256": "0" * 64}}, candidate)
+    assert any("model file SHA-256 differs" in error for error in runner._external_ablation_errors(config))
+
+    write(reference, candidate)
+    Image.fromarray(np.full((8, 8, 3), 200, dtype=np.uint8)).save(folders["train_low"] / "extra.png")
+    assert any("does not match train_manifest" in error for error in runner._external_ablation_errors(config))
+    (folders["train_low"] / "extra.png").unlink()
+    Image.open(folders["train_low"] / "0.png").save(folders["val_low"] / "copy.png")
+    assert any("identical image content" in error for error in runner._external_ablation_errors(config))
+    (folders["val_low"] / "copy.png").unlink()
+
+    config_path = tmp_path / "run.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    assert runner._command(runner._parser().parse_args(["run", "--config", str(config_path)])) == 0
+    state = json.loads((tmp_path / "work" / "state.json").read_text())
+    weights = torch.load(state["tasks"]["reference"]["completed_experiments"]["reference_net"]["path"], weights_only=True)
+    assert set(weights) == {"only.weight", "only.bias"}
+    weights = torch.load(state["tasks"]["candidate"]["completed_experiments"]["small"]["path"], weights_only=True)
+    assert "layer.weight" in weights
+
+
+def test_lol_split_holds_out_validation_scenes_and_flags_test_scene_reuse(tmp_path, monkeypatch):
+    from revision import lol_split
+
+    monkeypatch.setattr(lol_split, "SPLITS", {"our485": 12, "eval15": 2})
+    rng = np.random.default_rng(0)
+    scenes = [rng.integers(0, 255, (40, 60, 3), dtype=np.uint8) for _ in range(7)]
+
+    def save(split, name, scene, level):
+        for kind, pixels in (("high", scenes[scene]), ("low", scenes[scene] // level)):
+            folder = tmp_path / "lol" / split / kind
+            folder.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(pixels).save(folder / f"{name}.png")
+
+    for index in range(12):
+        save("our485", index + 1, index // 2, 8 + index)
+    save("eval15", 100, 0, 30)
+    save("eval15", 101, 6, 31)
+    parts, summary = lol_split.build(tmp_path / "lol", seed=1, val_fraction=0.34, scene_threshold=0.85,
+                                     isolation_threshold=0.75)
+    assert [len(parts[key]) for key in ("train", "val", "test")] == [8, 4, 2]
+    assert summary["overlap_checks"]["train_vs_val"]["shared_scene_groups"] == 0
+    assert summary["overlap_checks"]["val_vs_test"]["shared_scene_groups"] == 0
+    assert summary["official_split_scene_leak"]["train_images_flagged"] == ["1.png", "2.png"]
+    counts = lol_split.materialize(tmp_path / "lol", parts, tmp_path / "data", "exclude_test_scenes")
+    assert counts == {"test_low": 2, "test_reference": 2, "train_low": 6, "val_low": 4, "val_reference": 4}

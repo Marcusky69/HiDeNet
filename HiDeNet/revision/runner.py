@@ -138,7 +138,79 @@ def _candidate_path(source_root, value):
 
 def _external_data_paths(source_root, settings):
     data = settings.get("data") or {}
-    return {key: _candidate_path(source_root, data.get(key, "")) for key in ("train_low", "test_low", "test_reference")}
+    keys = ["train_low", "test_low", "test_reference"] + [key for key in ("val_low", "val_reference") if data.get(key)]
+    return {key: _candidate_path(source_root, data.get(key, "")) for key in keys}
+
+
+def _external_manifest_errors(task_id, source_root, settings):
+    """The training directory must hold exactly the files the manifest lists (name and SHA-256)."""
+    import csv
+
+    manifest_path = _candidate_path(source_root, settings["data"]["train_manifest"])
+    if not manifest_path.is_file():
+        return [f"{task_id}: train_manifest missing: {manifest_path}"]
+    with manifest_path.open(newline="", encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    if not rows or any(not row.get("name") or not row.get("low_sha256") for row in rows):
+        return [f"{task_id}: train_manifest needs name and low_sha256 columns: {manifest_path}"]
+    excluded = settings["data"].get("train_manifest_exclude_flag")
+    listed = {row["name"]: row["low_sha256"] for row in rows if not (excluded and row.get(excluded) == "1")}
+    train_dir = _external_data_paths(source_root, settings)["train_low"]
+    present = {path.relative_to(train_dir).as_posix(): _sha256(path) for path in _image_files(train_dir)}
+    if present != listed:
+        different = sorted(set(present.items()) ^ set(listed.items()))
+        return [f"{task_id}: train_low does not match train_manifest ({len(present)} files present, "
+                f"{len(listed)} listed; first difference: {different[0][0]})"]
+    return []
+
+
+def _external_model_errors(task, source_root, settings):
+    model = settings.get("model")
+    if model is None:
+        return []
+    if task.get("operation") != "resumable_train":
+        return [f"{task['id']}: a model override is supported by resumable_train only"]
+    if not isinstance(model, dict) or not model.get("file") or not model.get("sha256"):
+        return [f"{task['id']}: model override requires file and sha256"]
+    path = _candidate_path(source_root, model["file"])
+    if not path.is_file():
+        return [f"{task['id']}: model file missing: {path}"]
+    if _sha256(path) != model["sha256"]:
+        return [f"{task['id']}: model file SHA-256 differs from the configured value: {path}"]
+    return []
+
+
+def _controlled_comparison_errors(config):
+    """Tasks compared as methods must share data, training budget, seed and evaluation settings."""
+    errors = []
+    tasks = {task["id"]: task for task in config.get("tasks", [])}
+    for group in config.get("controlled_comparisons", []):
+        sections = {}
+        for task_id in group:
+            task = tasks.get(task_id)
+            if task is None or task.get("kind") != "external_ablation":
+                errors.append(f"controlled comparison names an unknown external task: {task_id}")
+                continue
+            try:
+                source_root, _, settings = _external_ablation_settings(config, task)
+            except Exception as error:
+                errors.append(f"{task_id}: cannot read external ablation config: {error}")
+                continue
+            data = dict(settings.get("data") or {})
+            if not data.get("train_manifest"):
+                errors.append(f"{task_id}: a controlled comparison requires data.train_manifest")
+            for key, value in list(data.items()):
+                if key != "train_manifest_exclude_flag":
+                    data[key] = str(_candidate_path(source_root, value))
+            sections[task_id] = {"data": data, "training": settings.get("training"), "seed": settings.get("seed"),
+                                 "evaluation": settings.get("evaluation"), "device": settings.get("device")}
+        if len(sections) == len(group) and len(group) > 1:
+            first = group[0]
+            for task_id in group[1:]:
+                for name in sections[first]:
+                    if sections[task_id][name] != sections[first][name]:
+                        errors.append(f"controlled comparison {first} vs {task_id}: {name} settings differ")
+    return errors
 
 
 def _external_data_overlap_errors(task_id, source_root, settings):
@@ -159,14 +231,15 @@ def _external_data_overlap_errors(task_id, source_root, settings):
         if not files[key]:
             errors.append(f"{task_id}: external data directory has no images: {directory}")
     train_paths = {path.resolve() for path in files["train_low"]}
-    held_out_paths = {path.resolve() for key in ("test_low", "test_reference") for path in files[key]}
+    held_out = [key for key in paths if key != "train_low"]
+    held_out_paths = {path.resolve() for key in held_out for path in files[key]}
     if train_paths & held_out_paths:
-        errors.append(f"{task_id}: external train and test manifests overlap by path")
-    if files["train_low"] and any(files[key] for key in ("test_low", "test_reference")):
+        errors.append(f"{task_id}: external train and held-out manifests overlap by path")
+    if files["train_low"] and any(files[key] for key in held_out):
         train_hashes = {_sha256(path) for path in files["train_low"]}
-        held_out_hashes = {_sha256(path) for key in ("test_low", "test_reference") for path in files[key]}
+        held_out_hashes = {_sha256(path) for key in held_out for path in files[key]}
         if train_hashes & held_out_hashes:
-            errors.append(f"{task_id}: external train and test manifests contain identical image content")
+            errors.append(f"{task_id}: external train and held-out manifests contain identical image content")
     return errors
 
 
@@ -238,6 +311,10 @@ def _external_ablation_errors(config):
             reference_dir = external_paths["test_reference"]
             if not _image_files(test_dir) or not _image_files(reference_dir):
                 errors.append(f"{task['id']}: external evaluation requires test and reference images")
+            if data.get("train_manifest"):
+                errors.extend(_external_manifest_errors(task["id"], source_root, settings))
+        errors.extend(_external_model_errors(task, source_root, settings))
+    errors.extend(_controlled_comparison_errors(config))
     return errors
 
 
@@ -385,6 +462,10 @@ def _asset_paths(config):
                     _, _, settings = _external_ablation_settings(config, task)
                     for data_dir in _external_data_paths(source_root, settings).values():
                         assets.update(_image_files(data_dir))
+                    if settings["data"].get("train_manifest"):
+                        assets.add(_candidate_path(source_root, settings["data"]["train_manifest"]))
+                    if settings.get("model"):
+                        assets.add(_candidate_path(source_root, settings["model"]["file"]))
                 except Exception:
                     pass
     return sorted(assets)
