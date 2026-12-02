@@ -73,7 +73,7 @@ def group_scenes(similarity, threshold):
     return [find(i) for i in range(len(similarity))]
 
 
-def build(root, seed, val_fraction, scene_threshold, isolation_threshold):
+def build(root, seed, val_fraction, scene_threshold, isolation_threshold, train_policy="official"):
     rows, similarity = scan(root)
     roots = group_scenes(similarity, scene_threshold)
     members = {}
@@ -105,10 +105,17 @@ def build(root, seed, val_fraction, scene_threshold, isolation_threshold):
         raise SystemExit(f"only {len(val_scenes)} isolated validation scenes available, need {target}")
     val_scenes = set(val_scenes)
 
-    parts = {"train": [], "val": [], "test": []}
-    index_of = {"train": [], "val": [], "test": []}
+    parts = {"train": [], "val": [], "test": [], "excluded": []}
+    index_of = {"train": [], "val": [], "test": [], "excluded": []}
+    test_names = {}
+    for index, row in enumerate(rows):
+        if row["split"] == "eval15":
+            test_names.setdefault(row["scene_id"], []).append(row["name"])
     for index, row in enumerate(rows):
         part = "test" if row["split"] == "eval15" else "val" if roots[index] in val_scenes else "train"
+        if part == "train" and row["shares_scene_with_test"] and train_policy == "exclude_test_scenes":
+            part = "excluded"
+            row["test_images_in_scene"] = " ".join(test_names[row["scene_id"]])
         parts[part].append(row)
         index_of[part].append(index)
 
@@ -127,13 +134,14 @@ def build(root, seed, val_fraction, scene_threshold, isolation_threshold):
             "max_reference_thumbnail_correlation": nearest(a, b),
         }
     checks["train_vs_val"]["shared_file_names"] = cross("train", "val", "name")
-    flagged = [r for r in parts["train"] if r["shares_scene_with_test"]]
+    flagged = [r for r in parts["train"] + parts["excluded"] if r["shares_scene_with_test"]]
+    excluded = parts.pop("excluded")
     summary = {
         "source": {"splits": SPLITS, "root_layout": "our485/{low,high}, eval15/{low,high}"},
-        "parameters": {"seed": seed, "val_fraction_of_scenes": val_fraction, "scene_threshold": scene_threshold,
+        "parameters": {"train_policy": train_policy, "seed": seed, "val_fraction_of_scenes": val_fraction, "scene_threshold": scene_threshold,
                        "isolation_threshold": isolation_threshold},
         "counts": {part: {"images": len(items), "scene_groups": len({r["scene_id"] for r in items})}
-                   for part, items in parts.items()},
+                   for part, items in parts.items() if part != "excluded"},
         "unique_files": {"low": len({r["low_sha256"] for r in rows}), "reference": len({r["reference_sha256"] for r in rows})},
         "overlap_checks": checks,
         "official_split_scene_leak": {
@@ -141,9 +149,11 @@ def build(root, seed, val_fraction, scene_threshold, isolation_threshold):
             "test_scene_groups": len({r["scene_id"] for r in parts["test"]}),
             "our485_images_in_those_scenes": len(flagged) + sum(
                 1 for r in parts["val"] if r["shares_scene_with_test"]),
-            "train_images_flagged": [r["name"] for r in flagged],
+            "our485_images_flagged": [r["name"] for r in flagged],
+            "excluded_from_training": len(excluded),
         },
     }
+    parts["excluded"] = excluded
     return parts, summary
 
 
@@ -151,27 +161,28 @@ def write(parts, summary, output):
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     for part, items in parts.items():
+        if part == "excluded" and not items:
+            continue
+        fields = FIELDS + ["test_images_in_scene"] if part == "excluded" else FIELDS
         with (output / f"{part}.csv").open("w", newline="", encoding="utf-8") as stream:
-            writer = csv.DictWriter(stream, fieldnames=FIELDS, lineterminator="\n")
+            writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
             writer.writeheader()
             writer.writerows(items)
         summary.setdefault("manifest_sha256", {})[f"{part}.csv"] = _sha256(output / f"{part}.csv")
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
 
 
-def materialize(root, parts, target, train_policy):
+def materialize(root, parts, target):
     """Copy files into the directory layout the training and evaluation configs point at."""
     root, target = Path(root), Path(target)
     if target.exists():
         shutil.rmtree(target)
     layout = {"train": [("low", "train_low")], "val": [("low", "val_low"), ("high", "val_reference")],
               "test": [("low", "test_low"), ("high", "test_reference")]}
-    for part, items in parts.items():
-        for source_kind, directory in layout[part]:
+    for part, sources in layout.items():
+        for source_kind, directory in sources:
             (target / directory).mkdir(parents=True)
-            for row in items:
-                if part == "train" and train_policy == "exclude_test_scenes" and row["shares_scene_with_test"]:
-                    continue
+            for row in parts[part]:
                 shutil.copyfile(root / row["split"] / source_kind / row["name"], target / directory / row["name"])
     return {directory.name: len(os.listdir(directory)) for directory in sorted(target.iterdir())}
 
@@ -187,10 +198,10 @@ def main(argv=None):
     parser.add_argument("--materialize", type=Path)
     parser.add_argument("--train-policy", choices=("official", "exclude_test_scenes"), default="official")
     args = parser.parse_args(argv)
-    parts, summary = build(args.lol_root, args.seed, args.val_fraction, args.scene_threshold, args.isolation_threshold)
+    parts, summary = build(args.lol_root, args.seed, args.val_fraction, args.scene_threshold, args.isolation_threshold,
+                           args.train_policy)
     if args.materialize:
-        summary["materialized"] = {"train_policy": args.train_policy,
-                                   "files": materialize(args.lol_root, parts, args.materialize, args.train_policy)}
+        summary["materialized"] = materialize(args.lol_root, parts, args.materialize)
     write(parts, summary, args.output_dir)
     print(json.dumps({k: summary[k] for k in ("counts", "overlap_checks", "official_split_scene_leak")}, indent=2))
     return 0

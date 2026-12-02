@@ -717,6 +717,11 @@ def test_lol_split_holds_out_validation_scenes_and_flags_test_scene_reuse(tmp_pa
     assert [len(parts[key]) for key in ("train", "val", "test")] == [8, 4, 2]
     assert summary["overlap_checks"]["train_vs_val"]["shared_scene_groups"] == 0
     assert summary["overlap_checks"]["val_vs_test"]["shared_scene_groups"] == 0
-    assert summary["official_split_scene_leak"]["train_images_flagged"] == ["1.png", "2.png"]
-    counts = lol_split.materialize(tmp_path / "lol", parts, tmp_path / "data", "exclude_test_scenes")
+    assert summary["official_split_scene_leak"]["our485_images_flagged"] == ["1.png", "2.png"]
+    assert summary["overlap_checks"]["train_vs_test"]["shared_scene_groups"] == 1
+    parts, summary = lol_split.build(tmp_path / "lol", seed=1, val_fraction=0.34, scene_threshold=0.85,
+                                     isolation_threshold=0.75, train_policy="exclude_test_scenes")
+    assert summary["overlap_checks"]["train_vs_test"]["shared_scene_groups"] == 0
+    assert [(row["name"], row["test_images_in_scene"]) for row in parts["excluded"]] == [("1.png", "100.png"), ("2.png", "100.png")]
+    counts = lol_split.materialize(tmp_path / "lol", parts, tmp_path / "data")
     assert counts == {"test_low": 2, "test_reference": 2, "train_low": 6, "val_low": 4, "val_reference": 4}
