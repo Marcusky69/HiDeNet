@@ -1,4 +1,4 @@
-# CPU 验收记录（PairLIE CPU Starter）
+# CPU 验收记录（PairLIE CPU Starter 与候选消融源码）
 
 所有私有图片、CSV、权重、缓存、临时配置和结果包都保存在仓库外。本文只列文件名、哈希、聚合结果和样本级指标差值，不包含图像或权重。完整日志与导出包留在本地私有运行目录。
 
@@ -70,3 +70,40 @@ LEGACY_HELP main.py: passed; eval.py: passed
 ## 非阻塞依赖警告
 
 已确认 CPU venv 的解释器、torch/torchvision/LPIPS 路径与版本正确；repo 没有环境 blueprint。运行时有上游依赖提示：torchvision 的 `pretrained` 参数已弃用；LPIPS 0.1.4 加载其本地校准权重时提示 `torch.load(weights_only=False)` 的 FutureWarning。未改第三方包。pytest 的 1 条 warning 是对完全相同图像计算 PSNR 时除以零，返回预期 `+∞`；测试通过。
+
+## 候选 `peerj_source` 五组 CPU 核对
+
+候选源码、配置、合成样本、权重、日志和导出包均在仓库外的私有目录。实际运行的列表命令及输出：
+
+```text
+python ablation.py --config configs/ablation.yml --list
+exp1_baseline: {'use_n_net': False, 'use_multiscale': False, 'use_hierarchical_fusion': False}, 487,900 parameters
+exp2_n_net: {'use_n_net': True, 'use_multiscale': False, 'use_hierarchical_fusion': False}, 602,207 parameters
+exp3_multiscale: {'use_n_net': True, 'use_multiscale': True, 'use_hierarchical_fusion': False}, 1,238,199 parameters
+exp4_hierarchical: {'use_n_net': True, 'use_multiscale': False, 'use_hierarchical_fusion': True}, 614,623 parameters
+exp5_full: {'use_n_net': True, 'use_multiscale': True, 'use_hierarchical_fusion': True}, 1,250,615 parameters
+```
+
+用 revision runner 对外部 `source_root` 执行候选 `list`、CPU smoke train、`reload_eval` 后的摘要：
+
+```text
+PREFLIGHT True manifest_entries 11 errors []
+PLAN True [('peerj-ablation-list', 'ready'), ('peerj-ablation-cpu-smoke-train', 'ready'), ('peerj-ablation-cpu-smoke-reload-eval', 'ready')]
+RUN True {'peerj-ablation-cpu-smoke-reload-eval': 'complete', 'peerj-ablation-cpu-smoke-train': 'complete', 'peerj-ablation-list': 'complete'} None
+STATUS [('peerj-ablation-cpu-smoke-reload-eval', 'complete', True, True), ('peerj-ablation-cpu-smoke-train', 'complete', True, True), ('peerj-ablation-list', 'complete', True, True)]
+EXPORT .../candidate-ablation-cpu-smoke.zip sha256 6e6ab3fef7a9c7835769cc0d5e0f3fab0d05b4d5bb54c21ef2143d73302d7790 files 16
+unzip -t: No errors detected in compressed data.
+```
+
+每个变体在 1 张合成训练图、32×32 patch、1 epoch / 1 次 optimizer update 下均保存 checkpoint；独立 `reload_eval` 阶段用默认 `strict=True` 载入五份权重，并在 1 张合成评估图上运行。该评估只验证流程，不是 LOL/SICE 结果或历史表 3 证据。实际 CPU 训练 loss、合成图指标和五份 checkpoint SHA 保存在私有运行记录中，不写入公开清单。公开代码只记录候选源码与 876ddb9 基线的结构/复杂度差异。
+
+源码比较也确认：candidate 与公开基线的 `data.py`、`utils.py` 字节一致；候选 `main.py` 只改了默认训练数据路径；`dataset.py` 保留同场景双文件 Dataset 并新增光度双视图 Dataset。原 `main.py` 训练损失用两输出做 reflectance consistency，但 proxy/Retinex 项只覆盖第一视图；候选 `ablation.py` 对两视图都计算 proxy/Retinex 项，并跨视图计算 reflectance consistency。两套入口与损失覆盖不能互相替代。候选 `utils.R_loss` 的 `X1 / L1.detach()` 没有显式 epsilon；未改私有源码，CPU smoke 未触发失败。
+
+最近一次代码检查：
+
+```text
+..............                                                           [100%]
+14 passed, 1 warning in 2.97s
+```
+
+唯一 warning 仍是相同图像计算 PSNR 时的预期除零（结果 `+∞`）。候选 LPIPS eval 还产生 torchvision `pretrained` 弃用与 LPIPS `torch.load(weights_only=False)` 上游警告；均未影响退出码或 smoke 结果。CPU venv 已确认加载正确，CUDA 不可用，AutoDL 保持关机。

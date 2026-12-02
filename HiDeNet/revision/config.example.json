@@ -8,6 +8,10 @@
   "device": "cpu",
   "gpu_budget_hours": 0,
   "pairing_mode": "photometric_two_views",
+  "training_protocols": {
+    "main.py": "same_directory_distinct_files",
+    "ablation.py": "photometric_two_views"
+  },
   "training_exposure": 1.0,
   "training_gamma": 1.0,
   "inference_gamma": 0.2,
@@ -95,6 +99,15 @@
     {
       "id": "cpu-update-smoke",
       "kind": "train_smoke"
+    },
+    {
+      "id": "candidate-ablation-list",
+      "kind": "external_ablation",
+      "entry_point": "ablation.py",
+      "source_root": "/private/path/to/peerj_source",
+      "config_path": "configs/ablation.yml",
+      "operation": "list",
+      "execution_device": "cpu"
     }
   ]
 }

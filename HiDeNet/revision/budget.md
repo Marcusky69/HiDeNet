@@ -1,62 +1,70 @@
-# 阶段 3：实验优先级与预算草案
+# Revision experiment budget (CPU preparation only)
 
-## 当前授权和决定
+## Authorization
 
-- AutoDL 保持关机；当前 GPU 预算为 **0 小时**，没有启动 GPU 或新增完整训练。
-- PairLIE 两套 LOL 归档可以分开重算；PairLIE 结构、两份权重加载和小样本像素重放已有 CPU 证据。
-- 公开 HiDeNet 代码的参数/MAC 可在 CPU/Meta 图复算，但投稿版 HiDeNet 权重、配置和训练日志未找到。没有这些材料时，不把当前源码数字当成投稿版成绩，也不宣称零训练已满足公平比较/消融要求。
-- 轻量 starter 只含样本；CSV 全 180 行均值已经复算，**按全部预测图复算均值待验证**。
+- AutoDL remains off. Authorized GPU budget is 0 hours; this update starts no GPU job or full training.
+- Candidate code/configuration and the CPU starter are available, but the submission checkpoint, exact source SHA, training command/logs, and data manifest are still missing.
+- The candidate full model has 1,250,615 parameters. Hook-counted 256×256 Conv2d work is 15.5855 GMAC; this is a MAC count, not a verified reproduction of a manuscript “FLOPs” convention.
+- The five candidate variants measure 4.5063, 11.9805, 14.5524, 13.0136, and 15.5855 GMAC respectively at 256×256. These are external candidate-source profiles only. The two-view training estimate uses an effective 12 FLOPs per single-view MAC (two views × approximately 6 training FLOPs per MAC per view); do not apply another factor of two.
+- Candidate ablation config specifies one image per batch, 400 epochs, and 128×128 patches. Actual training-image count is unknown. All hours below use a planning scenario of 324 images, not a verified candidate dataset. Multiply compute hours approximately by actual image count / 324; if 256×256 patches are used instead, multiply by four. Validation, data loading, model startup, and the compatibility work needed for resumable candidate training add uncertainty.
 
-## 两种训练方案
+## Zero-new-training route (preferred now)
 
-### A. 零新增完整训练（当前首选）
+**New complete training runs: 0.** The five-variant CPU smoke performed one optimizer update per variant on synthetic data; those updates are software checks, not complete training runs. Continue only CPU archive/checkpoint verification, source/config provenance, documentation edits, and the R2-4 qualitative-only/claim-withdrawal route.
 
-新增完整训练次数：**0**。GPU 预算仍为 0；如果作者提供 HiDeNet 投稿权重，冻结推理、gamma/噪声扰动和模型运行时间测量可作为后续可选项，但不在当前授权内。若权重/检测材料仍缺，GPU 窗口可取消。
+This route can:
 
-这一路线可可靠交付：
+1. Keep the two LOL PairLIE histories separate, report verified sample mapping/replay and clearly label CSV-only means versus pending full image recomputation.
+2. Describe candidate model/config architecture as candidate evidence, not as the submitted model, and report the distinct `main.py` same-scene two-file and `ablation.py` same-image photometric-view protocols.
+3. Address R2-4 without new detector training: remove unsupported mAP figures and quantitative/generalized detector claims. Use a small enhancement-only qualitative panel only if its input/output source is traceable; otherwise remove the detector claim without a panel.
+4. Narrow R2-1/R2-6 wording to exposure/gamma-view evidence and state explicitly that independent sensor-noise removal has not been demonstrated.
+5. Make language/equation/notation updates once the actual manuscript body is available.
 
-1. 把 PairLIE 的 N-net 结构描述更正为 `N-net → proxy → L-net/R-net`。
-2. 以两个独立来源目录报告 LOL 两套历史预测；两套各 15 个 CSV 行不合并为 30 个样本。
-3. 说明 PairLIE 归档指标样本重算、两份 PairLIE 权重的 strict-load/LOL 像素重放、CSV-only 三组均值，以及 SICE 样本与 CSV 的差值。
-4. 用当前公开源码给出版本限定的参数量/MAC；不声称该值对应投稿权重，亦不替代 GPU 延迟。
-5. 若作者无法提供检测集与标注，按执行说明采用 R2-4 定性案例路线，移除摘要/结论/正文中的定量推广。
+This route does **not** verify a same-protocol HiDeNet–PairLIE advantage, the historic ablation scores or causal ablation conclusions, full image-derived archive means, real sensor-noise removal, submission weights/command/log/data provenance, or device-specific GPU latency. If authors accept separate protocol disclosure and claim narrowing, no GPU window is needed.
 
-不能据现有证据声称：同训练协议的 HiDeNet-PairLIE 优势、五组消融的因果结论、真实噪声去除效果、完整 180 张预测图均值、投稿版 HiDeNet 的表格数字或 GPU 延迟。R1/R2-1/R2-6 的冻结扰动只能在取得 HiDeNet 权重后部分回答；R2-5 必须先拿到原评论。
+## Minimum supplementary training (two complete runs)
 
-### B. 最小补训练（上限 2 次）
+Only if a controlled comparison is required and data/configuration are recovered: train one PairLIE baseline and one candidate HiDeNet full model with the same-scene two-file (`main.py`) protocol, same data manifest, split, seed, update schedule, preprocessing, and evaluation. This is a new revision comparison, not proof of the submission run. The candidate's current external `main.py` is CUDA-oriented and the runner's external adapter currently supports only CPU smoke/list operations; before GPU use it needs resumable model/optimizer/scheduler/RNG checkpointing and deadline-safe export. Do not bypass that requirement with a long uncheckpointed external process.
 
-只有在作者补齐同一训练数据/拆分、两个模型的准确配置及完整提交来源后才考虑。两次完整训练优先用于一组成对的 PairLIE + HiDeNet 公平对照，以回答 R2-2；固定随机种子、数据、更新步数、gamma 规则和测试脚本，并将新结果明确标成修订版实验。
+Estimated compute for the pair is 14.748 PFLOPs at 324 training images × 400 epochs × 128-pixel patches. Assumes two input views and approximately 12 FLOPs per forward MAC for forward/backward work, 10–20% theoretical FP32 throughput, plus 30% non-compute overhead. This is not measured throughput.
 
-该两次额度**不同时覆盖**一个新的 N-net 消融。若 R2-3 比公平对照更重要，需作者在二者中选优先项，或提供可验证的旧变体权重；推理时关闭 N-net 只算干预诊断。R1/R2-1/R2-6 的输入扰动、表 2 参数/MAC 和 R2-4 的冻结检测器推理均不需要完整训练，但需要其对应权重/数据。
+| Candidate card | Pair compute estimate | Setup/export reserve | Total planning window |
+|---|---:|---:|---:|
+| RTX 4090 24GB | 0.32–0.64 h | 0.5–1.0 h | 0.82–1.64 h |
+| RTX 3090 24GB | 0.75–1.50 h | 0.5–1.0 h | 1.25–2.50 h |
+| A800 | 1.37–2.73 h | 0.5–1.0 h | 1.87–3.73 h |
+| V100 32GB | 1.70–3.39 h | 0.5–1.0 h | 2.20–4.39 h |
 
-### 预计节省的训练次数
+The central MAC estimate is for the candidate models, but the actual PairLIE implementation/config and the shared data size are not yet verified. Recalculate before requesting authorization. The 12-FLOPs factor already accounts for both training views; it is not one view plus an uncounted second pass.
 
-- 本轮实际新增完整训练：0。
-- `PairLIE.pth` 与 `epoch_400.pth` 在 CPU 可加载并复放各自两张 LOL 图，**可能**避免两次 PairLIE 复训；由于旧训练协议和数据来源未知，不把这两次计为已确认节省，也不把输出当成同协议对照。
-- 如果作者提供投稿 HiDeNet checkpoint/config/log 并证实其测试协议一致，可能免掉一轮 HiDeNet 重训；当前未计入节省。
-- 两次配对复训方案相对当前零训练方案多花 2 次完整训练；若还需一个全新消融，则至少再加 1 次，超出本方案上限。原实验计划的基线/数据集/消融训练总次数未知，不能给出无条件“节省 N 次”的数字；每个可复用项待作者材料确认后再记账。
+## Complete retraining only if all numeric claims are retained
 
-## 单卡小时估算（非实测）
+If no historic artifacts are recovered and both the five-group Table 3 and the requested LOL repetition are retained, add five candidate variants on SICE and five on LOL. With the two controlled comparison runs above, that is **12 complete runs** total; additional random seeds or a real-noise study are excluded.
 
-**估算口径。** 当前 HiDeNet 代码每张 256×256 图像的 70 个 Conv2d 合计 86.70674944 GMAC，3,258,183 参数。成对自监督的一步约需两个视图各一次 forward 和 backward，粗略按 `6 × 86.7067 = 520.24 GMAC/step`。仅为预算 proxy，假设 batch=1、每 epoch 324 updates、400 epochs（129,600 steps），得到约 67.42 TMAC / 134.85 PFLOPs 的训练量。HiDeNet 投稿训练计划并未提供，真实 patch、batch、epoch、验证频率和算子利用率都会改变时长。
+For one five-variant set at the same 324-image/400-epoch/128-pixel scenario, summed Conv2d MACs imply approximately 23.187 PFLOPs. For both data sets plus the two-run controlled pair, the estimate is 61.123 PFLOPs.
 
-CPU smoke 实测是在 32×32 合成 patch、当前 3.26M 参数网络、两视图下 **0.25545 秒/步**，只验证程序，不外推 GPU 吞吐或模型质量。卡时估计按理论 FP32 峰值 4090≈82.6、3090≈35.6、A800≈19.5、V100≈15.7 TFLOP/s，假设 10–20% 有效利用率并加 30% 数据/验证/checkpoint 余量；不是租卡测速。GPU 冒烟后必须用实际耗时、图像尺寸和用户预算更新计划。
+| Candidate card | 12-run compute estimate | Setup/export reserve | Total planning window |
+|---|---:|---:|---:|
+| RTX 4090 24GB | 1.34–2.67 h | 0.5–1.0 h | 1.84–3.67 h |
+| RTX 3090 24GB | 3.10–6.20 h | 0.5–1.0 h | 3.60–7.20 h |
+| A800 | 5.66–11.32 h | 0.5–1.0 h | 6.16–12.32 h |
+| V100 32GB | 7.03–14.06 h | 0.5–1.0 h | 7.53–15.06 h |
 
-| 候选卡 | FP32 参考峰值（约） | 一次 400×324、256² 完整训练 | 两次公平对照 | 环境/数据提示 |
-|---|---:|---:|---:|---|
-| RTX 4090 24GB | 82.6 TFLOP/s | 3–6 卡时 | 6–12 卡时 | 推荐首选；单卡 24GB 对 batch=1/256² 足够作为起点；GPU 版 torch 与驱动/CUDA 匹配 |
-| RTX 3090 24GB | 35.6 TFLOP/s | 7–14 卡时 | 14–28 卡时 | 同样 24GB；按实测带宽和温度更新；预留更多时间 |
-| A800 40/80GB | 19.5 TFLOP/s | 13–25 卡时 | 26–50 卡时 | 大显存便于后续更大 batch/检测，但本估算不假设吞吐优势；确认实例是否单卡 |
-| V100 32GB | 15.7 TFLOP/s | 16–32 卡时 | 32–64 卡时 | 老架构；需确认 CUDA/PyTorch wheel 仍支持该计算能力，优先做短跑再决定是否续跑 |
+Recoverable historic checkpoints/predictions can reduce these counts only after their hashes, splits, and provenance are verified. The SICE train list and LOL training manifest are not present, so 324 is strictly a planning case. The CPU smoke does not reduce historic training counts because it used synthetic data and one update per variant.
 
-另为预检、推理、GPU 计时、结果导出和外部备份预留约 0.5–1.0 卡时/窗口；R2-4 检测项目还需按检测器大小另估，不含在训练表。若恢复到 HiDeNet 投稿权重后只做冻结推理/测速，预计只开 0.5–1.0 卡时，不必完整训练；如果权重/检测材料不存在，则取消该 GPU 窗口。
+## Other tasks without full training
 
-## 环境、数据准备和关机
+- **Full archive metric recomputation:** CPU-only. It needs only the three prediction directories and two reference directories listed in `missing_materials.md`; raw input and training directories are not needed for metrics-only reruns. Estimated GPU time: zero.
+- **R2-4 qualitative-only revision:** no detector training and no GPU. A retained figure requires traceable input/output images; no detector overlay or score is supportable without detector identity, weights, preprocessing, sample list, and labels.
+- **Table 2 runtime measurement:** candidate CPU complexity is already measurable, but GPU latency needs a selected device, warmup/repetition/synchronization protocol, and model provenance. Reserve 0.5–1.0 card-hour for a short profiling window after GPU approval.
+- **Real-noise validation:** not estimated. No independent noise dataset or approved protocol is available. Prefer removing/qualifying the claim; any new training count and hours require the data and protocol first.
 
-1. **先在 CPU 完成准备**：Python 3.10；与目标驱动匹配的 torch 2.5.1 / torchvision 0.20.1 GPU wheel；`opencv-python-headless==4.10.0.84`、`lpips==0.1.4`、NumPy、Pillow。当前 CPU 验收环境是 torch 2.5.1+cpu / torchvision 0.20.1+cpu；不要直接把 CPU wheel 用在 GPU 实例上。
-2. 预下载 LPIPS-Alex `v0.1/alex.pth` 和 torchvision AlexNet ImageNet checkpoint 到配置的 torch cache，记录 SHA-256；不要让租卡时在线下载。CPU 复现输入 SHA、模型结构文件和依赖版本也随 run manifest 记录。
-3. AutoDL 私有数据放在 `/root/autodl-tmp/hidenet/private_inputs/`，checkpoint/log 放在该根目录下单独子目录；runner `work_dir` 也放在仓库之外，例如 `/root/autodl-tmp/hidenet/runs/<run-id>`。保留压缩包目录结构，按包内 `SHA256SUMS` 校验后再解压；确认训练图、test 图、两套 LOL 预测、SICE 场景参考互不混用。不要把私有图像、CSV、权重、模型缓存或结果包复制进 Git 仓库。
-4. 租卡前确认输入/输出磁盘空间、外部私有备份位置、配置 SHA、提交 SHA、GPU 预算上限和实例单价；目前完整 PairLIE ZIP/图像目录大小未知，待材料到齐后按真实字节数估算上传和结果空间。
-5. 启动前在 AutoDL 设置定时关机，至少覆盖保守卡时上限并留出导出/校验/传输余量；队列用 `nohup` 或 `tmux` 后台运行，查看 `logs/runner.jsonl` 和状态。预算截止前由 runner 保存 checkpoint、写状态并导出 SHA 清单。核验 zip 和远端私有备份可读、哈希一致后，通过 AutoDL 控制台/平台命令关机并确认状态；SSH 断开不是关机证明。备份失败时保留实例文件、标记待回收，并在平台定时关机前人工处理。
+## Environment, data transfer, and shutdown plan
 
-**当前不启动 AutoDL。** 只有作者材料补齐、CPU 预检和预算签字后再由作者决定是否开机。
+1. Use Python 3.10 and a PyTorch/torchvision CUDA wheel compatible with the selected instance driver; candidate execution also needs PyYAML. Current verified environment is CPU-only torch 2.5.1 / torchvision 0.20.1, OpenCV 4.10.0, LPIPS 0.1.4. It is not a GPU environment.
+2. Pre-download LPIPS-Alex calibration and torchvision AlexNet weights into the private torch cache; hash-check inputs and record package versions before leasing. Do not depend on instance-time downloads.
+3. Upload only after an approved budget to the user-designated private storage path; preserve archive layout and validate SHA manifests. Keep source, images, weights, checkpoints, and outputs outside Git. Metrics-only re-evaluation uses prediction/reference paths only.
+4. Before any GPU action, the user will provide budget cap, instance price, private backup destination, and shutdown method. Also confirm actual training-image count, exact card, and maximum wall-clock window.
+5. Once authorized, set platform timed shutdown, use `tmux` or detached runner execution, and leave the runner's deadline buffer for checkpoint/export/hash verification. Verify a readable private backup before using the agreed shutdown method and confirm the instance is stopped. The candidate external training path must not be used for full GPU work until it can checkpoint/resume safely.
+
+**Decision:** keep AutoDL off. No user budget details are needed unless the decision changes from CPU preparation to a GPU run.

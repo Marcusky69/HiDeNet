@@ -1,147 +1,208 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "basis": {
     "repository": "Marcusky69/HiDeNet",
+    "visibility": "public",
+    "existing_draft_pr": "https://github.com/Marcusky69/HiDeNet/pull/1",
+    "branch": "devin/1796122544-revision-cpu-prep",
     "base_commit": "876ddb95a5eea7fc788de28ae80845103fcba741",
+    "supplement_zip_sha256": "2e24ba41d8eb75842d2157be7717f648e08027f73f9b831f338f8eb56af67e72",
     "cpu_starter_sha256": "03c755fd24bc92f1c51b164558e2ba2a0da7266880e7d494336aded2f31d1b58",
-    "csv_sha256": "496b7e5b805e7e5b7a34f982d88ecc05d7413dc3604c00e60bbbbbbfd170a961",
-    "cpu_preflight_manifest_entries": 20,
-    "cpu_preflight_manifest_sha256": "88a7fbf926c7068147c89bd888c10f4d27d7d034519872238702d660d552c976",
-    "full_pairlie_zip_received": false,
-    "publication_hidenet_checkpoint_received": false,
-    "review_letter_and_submitted_tables_received": false
+    "pairlie_csv_sha256": "496b7e5b805e7e5b7a34f982d88ecc05d7413dc3604c00e60bbbbbbfd170a961",
+    "private_inputs_policy": "Review/manuscript content, submitted table values, candidate source code, images, CSV, weights, and run artifacts remain outside the public repository."
   },
-  "authorization": {
-    "default_gpu_budget_hours": 0,
-    "autodl_started": false,
-    "authorized_work": "CPU preparation only",
-    "new_full_trainings_started": 0
+  "training_protocols": {
+    "main.py": "same_directory_distinct_files",
+    "ablation.py": "photometric_two_views",
+    "protocol_note": "main.py samples distinct files from one scene directory; ablation.py generates two photometric views from one source image after shared spatial transforms."
   },
-  "scenarios": [
+  "verified_cpu": {
+    "pairlie": {
+      "strict_loaded_starter_weights": 2,
+      "author_reported_checked_weights": 21,
+      "full_archive_independently_accessible": false,
+      "lol_histories_separate": true,
+      "full_image_metric_recompute": "pending"
+    },
+    "candidate_ablation_list": {
+      "command": "python ablation.py --config configs/ablation.yml --list",
+      "variants": [
+        {"name": "exp1_baseline", "flags": {"use_n_net": false, "use_multiscale": false, "use_hierarchical_fusion": false}, "parameters": 487900},
+        {"name": "exp2_n_net", "flags": {"use_n_net": true, "use_multiscale": false, "use_hierarchical_fusion": false}, "parameters": 602207},
+        {"name": "exp3_multiscale", "flags": {"use_n_net": true, "use_multiscale": true, "use_hierarchical_fusion": false}, "parameters": 1238199},
+        {"name": "exp4_hierarchical", "flags": {"use_n_net": true, "use_multiscale": false, "use_hierarchical_fusion": true}, "parameters": 614623},
+        {"name": "exp5_full", "flags": {"use_n_net": true, "use_multiscale": true, "use_hierarchical_fusion": true}, "parameters": 1250615}
+      ],
+      "historical_results_verified": false,
+      "cpu_smoke": {
+        "status": "complete",
+        "training_images": 1,
+        "epochs_per_variant": 1,
+        "optimizer_updates_per_variant": 1,
+        "patch_size": 32,
+        "checkpoints_saved": 5,
+        "strict_reload_and_synthetic_evaluation": "all five variants completed",
+        "quality_or_historical_result_claim": false,
+        "artifacts_location": "private workspace outside repository"
+      }
+    },
+    "candidate_model_profile": {
+      "parameters": 1250615,
+      "conv_macs_256_squared": 15585476608,
+      "variant_conv_macs_256_squared": {
+        "exp1_baseline": 4506255360,
+        "exp2_n_net": 11980505088,
+        "exp3_multiscale": 14552367104,
+        "exp4_hierarchical": 13013614592,
+        "exp5_full": 15585476608
+      },
+      "full_variant_only": true,
+      "operation_count_scope": "Conv2d MACs; no claim that this matches a FLOPs convention"
+    },
+    "gpu_or_autodl_started": false,
+    "gpu_budget_hours": 0
+  },
+  "zero_training_route": {
+    "new_full_training_runs": 0,
+    "supports": [
+      "Separate PairLIE archive histories and sample-level replay/mapping evidence",
+      "Explicitly disclose the two source training protocols",
+      "R2-4 qualitative-only revision after removing unsupported quantitative detection claims",
+      "Narrow R2-1/R2-6 wording to the documented intensity-view evidence and limitations",
+      "Describe candidate architecture while labeling submission provenance as missing"
+    ],
+    "does_not_support": [
+      "A verified same-protocol HiDeNet versus PairLIE advantage",
+      "Historical five-variant ablation scores or a causal ablation conclusion",
+      "Full-image recomputation of all archive metrics",
+      "Real sensor-noise removal or the original quantitative detection claim",
+      "Submission checkpoint/source/config/log/data-manifest provenance"
+    ]
+  },
+  "budget_assumptions": {
+    "candidate_training_patch_size": 128,
+    "candidate_epochs": 400,
+    "candidate_batch_size": 1,
+    "training_image_count": "unknown; 324 is a planning scenario only, not verified for the supplied candidate dataset",
+    "training_pair_compute": "approximately 2 views x (forward + backward), 12 FLOPs per forward MAC; excludes non-convolution ops, data-loader stalls, validation variance, and restarts",
+    "throughput_factor": "10-20% of theoretical FP32 peak plus 30% overhead",
+    "minimum_pair_runs": 2,
+    "minimum_pair_estimated_hours_at_324_images": {
+      "RTX 4090 24GB": "0.32-0.64 compute hours; reserve 0.5-1.0 hour for setup/export",
+      "RTX 3090 24GB": "0.75-1.50 compute hours; reserve 0.5-1.0 hour for setup/export",
+      "A800": "1.37-2.73 compute hours; reserve 0.5-1.0 hour for setup/export",
+      "V100 32GB": "1.70-3.39 compute hours; reserve 0.5-1.0 hour for setup/export"
+    },
+    "complete_12_run_estimated_hours_at_324_images": {
+      "RTX 4090 24GB": "1.34-2.67 compute hours; reserve 0.5-1.0 hour for setup/export",
+      "RTX 3090 24GB": "3.10-6.20 compute hours; reserve 0.5-1.0 hour for setup/export",
+      "A800": "5.66-11.32 compute hours; reserve 0.5-1.0 hour for setup/export",
+      "V100 32GB": "7.03-14.06 compute hours; reserve 0.5-1.0 hour for setup/export"
+    },
+    "scaling": "Compute hours scale approximately with the actual training image count / 324; verify actual lists, crop size, and throughput before requesting budget.",
+    "estimate_status": "planning estimate only; no GPU measurement"
+  },
+  "tasks": [
     {
-      "id": "zero-new-full-training",
-      "new_full_training_runs": 0,
-      "gpu_hours_authorized_now": 0,
-      "can_support": [
-        "Keep the two historical LOL PairLIE archives separate and report their sampled archive/CSV checks.",
-        "Correct the baseline method description to include PairLIE N-net -> proxy -> L-net/R-net.",
-        "Recompute current public-code parameter counts and 256x256 convolution MACs.",
-        "Use frozen-weight input perturbations if the publication HiDeNet checkpoint is supplied.",
-        "Use a qualitative-only R2-4 route and remove unsupported detector generalizations if detector data are unavailable."
+      "id": "pairlie-full-image-metric-recompute",
+      "review_ids": ["Table 1"],
+      "priority": 1,
+      "training_runs": 0,
+      "estimated_card_hours": 0,
+      "reuse_basis": "CSV copy and CPU starter samples match; full prediction/reference directories are not accessible in this session.",
+      "required_material": [
+        "results/LOL/I",
+        "data/PairLIE/PairLIE-our-results/LOL-test/I",
+        "data/PairLIE/PairLIE-our-results/SICE-test/I",
+        "data/PairLIE/PairLIE-testing-dataset/LOL-test/reference",
+        "data/PairLIE/PairLIE-testing-dataset/SICE-test/label"
       ],
-      "cannot_support": [
-        "A fair same-training-protocol HiDeNet-versus-PairLIE causal claim without the publication checkpoint/config/logs.",
-        "Five-module ablation conclusions without variant checkpoints or a controlled new ablation.",
-        "Real-noise-removal quantitative claims without suitable references or repeated captures.",
-        "Full prediction-image means until the complete prediction/reference directories arrive.",
-        "GPU latency or detection confidence intervals without a GPU run and complete detector test materials."
-      ],
+      "outputs": ["filename mapping and full image-derived metrics for the three archives, kept separate"],
+      "status": "needs-material"
+    },
+    {
+      "id": "submission-hidenet-provenance",
+      "review_ids": ["R1", "R2-1", "R2-2", "R2-3", "R2-5", "R2-6", "Table 1", "Table 2", "Table 3"],
+      "priority": 1,
+      "training_runs": 0,
+      "estimated_card_hours": 0,
+      "reuse_basis": "Candidate source/config is available; no evidence links it to the submitted checkpoint/run.",
+      "required_material": ["submission checkpoint and SHA-256", "exact code SHA/branch", "actual command and complete logs", "train/validation/test data manifest", "environment and checkpoint-selection rule"],
+      "outputs": ["strict-load and row-level submission provenance map"],
+      "status": "needs-material"
+    },
+    {
+      "id": "r2-4-qualitative-revision",
+      "review_ids": ["R2-4"],
+      "priority": 1,
+      "training_runs": 0,
+      "estimated_card_hours": 0,
+      "reuse_basis": "The allowed qualitative route needs no new detector training.",
+      "required_material": ["traceable enhancement input/output pair if an image panel is retained"],
+      "outputs": ["remove unsupported mAP figures and quantitative generalizations; use an explicitly illustrative enhancement-only case"],
+      "status": "ready-for-manuscript-edit"
+    },
+    {
+      "id": "paired-hidenet-pairlie-comparison",
+      "review_ids": ["R2-2"],
+      "priority": 2,
+      "training_runs": 2,
+      "estimated_card_hours": "see minimum_pair_estimated_hours_at_324_images",
+      "reuse_basis": "A controlled pair can be trained with one declared same-scene two-file protocol, seed, split, schedule, and evaluation script.",
+      "required_material": ["shared train/test manifest", "PairLIE and candidate model configs", "resumable external-source runner adapter", "GPU authorization and budget details"],
+      "outputs": ["one PairLIE and one HiDeNet controlled run; clearly marked revision experiment"],
       "status": "deferred"
     },
     {
-      "id": "minimal-paired-training",
-      "new_full_training_runs": 2,
-      "priority": 1,
-      "review_ids": ["R2-2"],
-      "reuse_basis": "Reuse archived PairLIE/HiDeNet weights only if both exact training protocols are recoverable and match; otherwise run one controlled PairLIE and one HiDeNet experiment on the same declared data/split, seed policy, metrics, and gamma rule.",
-      "estimated_card_hours_for_two_runs": {
-        "RTX_4090_24GB": "6-12",
-        "RTX_3090_24GB": "14-28",
-        "A800_40_or_80GB": "26-50",
-        "V100_32GB": "32-64"
-      },
-      "outputs": ["checkpoint hashes", "training configs/logs", "paired predictions", "per-image metrics", "test split manifest"],
-      "status": "needs-material"
-    }
-  ],
-  "tasks": [
-    {
-      "id": "pairlie-cpu-sample-audit",
-      "review_ids": ["Table 1", "R2-2"],
-      "priority": 0,
-      "training_runs": 0,
-      "estimated_card_hours": 0,
-      "actual_cpu_result": "10 archived prediction/reference pairs re-evaluated; 4 requested LOL weight replays; 1 synthetic HiDeNet CPU update; full CSV-only means recalculated.",
-      "outputs": ["revision/evidence_ledger.md", "private CPU export bundle"],
-      "status": "completed"
-    },
-    {
-      "id": "full-prediction-image-recompute",
-      "review_ids": ["Table 1", "R2-2"],
-      "priority": 0,
-      "training_runs": 0,
-      "estimated_card_hours": 0,
-      "reuse_basis": "CSV rows are available but the complete image archive was not attached; starter contains only samples.",
-      "required_material": ["all prediction and matching reference images for both LOL directories and SICE-test"],
-      "outputs": ["one-to-one full manifest", "full image-derived means", "per-image differences"],
-      "status": "needs-material"
-    },
-    {
-      "id": "publication-hidenet-provenance-and-paired-evaluation",
-      "review_ids": ["R2-2", "Table 1"],
-      "priority": 1,
-      "training_runs": 0,
-      "estimated_card_hours": {"inference_only_if_weights_arrive": "0.5-1.0"},
-      "reuse_basis": "No publication checkpoint/config/log is present in the received archive or searchable repository history; current public source is not a substitute for an unverified publication model.",
-      "required_material": ["publication checkpoint", "training source commit", "dataset/split manifest", "training/inference config", "logs", "checkpoint hash"],
-      "outputs": ["strict load record", "same-protocol evaluation or explicit separate-protocol results"],
-      "status": "needs-material"
-    },
-    {
-      "id": "frozen-photometric-and-noise-sensitivity",
-      "review_ids": ["R1", "R2-1", "R2-6"],
-      "priority": 3,
-      "training_runs": 0,
-      "estimated_card_hours": {"inference_and_visualization": "0.5-1.0"},
-      "reuse_basis": "Frozen-weight input/gamma perturbation can test sensitivity without training; it is not evidence of learned noise removal.",
-      "required_material": ["publication HiDeNet checkpoint/config", "preselected dark-region coordinates", "noise protocol and any real references/repeated captures"],
-      "outputs": ["original/fixed-gamma/input-perturbation comparison", "proxy/L/R/output panels", "ROI figures", "limitations"],
-      "status": "needs-material"
-    },
-    {
-      "id": "lol-nnet-ablation",
+      "id": "five-variant-sice-ablation-reproduction",
       "review_ids": ["R2-3", "Table 3"],
-      "priority": 2,
-      "training_runs": 0,
-      "estimated_card_hours": {"one_controlled_variant_if_required": {"RTX_4090_24GB": "3-6", "RTX_3090_24GB": "7-14", "A800_40_or_80GB": "13-25", "V100_32GB": "16-32"}},
-      "reuse_basis": "Prefer verified historical variant weights; an inference-time N-net intervention is diagnostic, not a trained ablation.",
-      "required_material": ["five ablation definitions/checkpoints/configs", "full model protocol", "test manifest"],
-      "outputs": ["per-variant metrics and hashes", "revised claim scope"],
+      "priority": 3,
+      "training_runs": 5,
+      "estimated_card_hours": "one five-variant set: 0.51-1.01 (4090), 1.18-2.35 (3090), 2.15-4.29 (A800), 2.67-5.33 (V100) at 324 images and 128-pixel patches",
+      "reuse_basis": "Candidate flags verified, but no historic variant checkpoints/predictions/logs are attached.",
+      "required_material": ["actual SICE training list and split", "five historic checkpoints/predictions/logs if available", "GPU authorization"],
+      "outputs": ["five candidate variants with full checkpoint and evaluation artifacts"],
       "status": "needs-material"
     },
     {
-      "id": "table2-model-complexity",
+      "id": "five-variant-lol-ablation-repeat",
+      "review_ids": ["R2-3"],
+      "priority": 3,
+      "training_runs": 5,
+      "estimated_card_hours": "one five-variant set using the same 128-pixel scenario as above; actual data count unknown",
+      "reuse_basis": "No LOL ablation history is attached; this is needed only if the cross-dataset ablation claim is retained.",
+      "required_material": ["LOL train/test manifests", "five variant configs/checkpoints if recoverable", "GPU authorization"],
+      "outputs": ["five-variant LOL evaluation under a declared split"],
+      "status": "deferred"
+    },
+    {
+      "id": "table2-gpu-runtime-profile",
       "review_ids": ["Table 2"],
       "priority": 4,
       "training_runs": 0,
-      "estimated_card_hours": 0,
-      "actual_cpu_result": "PairLIE 341,767 params / 22.3473 GMAC; current HiDeNet 3,258,183 params / 86.7067 GMAC at 256x256.",
-      "reuse_basis": "Static model graph calculation; does not need training or GPU.",
-      "required_material": ["submission model identity and original latency protocol"],
-      "outputs": ["version-qualified params/MAC row", "GPU timing only if explicitly authorized"],
-      "status": "completed"
+      "estimated_card_hours": "0.5-1.0 planning allowance",
+      "reuse_basis": "Candidate parameter/MAC profile is CPU-verified; GPU latency is not.",
+      "required_material": ["exact model version", "RTX 4090 or explicitly selected card", "timing script and warmup/repetition protocol", "GPU authorization"],
+      "outputs": ["device-specific measured latency with environment and input-size record"],
+      "status": "deferred"
     },
     {
-      "id": "r2-4-detection-evaluation",
-      "review_ids": ["R2-4"],
-      "priority": 4,
-      "training_runs": 0,
-      "estimated_card_hours": {"frozen_detector_inference_if_materials_arrive": "0.5-1.0, excluding model-size-dependent setup"},
-      "reuse_basis": "Task instructions allow a qualitative-case response and removal of quantitative claims if labels/test manifest are unavailable.",
-      "required_material": ["independent detection images", "annotations", "scene grouping", "frozen detector checkpoint/code", "preprocessing", "original test list"],
-      "outputs": ["paired per-image detection scores/intervals or qualitative-only revised text"],
-      "status": "needs-material"
-    },
-    {
-      "id": "r2-5-reviewer-mapping-and-remaining-table-rows",
-      "review_ids": ["R2-5", "Table 1", "Table 3"],
-      "priority": 1,
-      "training_runs": 0,
-      "estimated_card_hours": 0,
-      "reuse_basis": "The execution brief names this comment but does not include its exact text or the submitted table files.",
-      "required_material": ["full review letter", "submitted manuscript and supplement", "row-to-comment mapping"],
-      "outputs": ["row-level evidence map and response outline"],
+      "id": "real-noise-claim-validation",
+      "review_ids": ["R2-1", "R2-6"],
+      "priority": 5,
+      "training_runs": "at least 1 if claims are retained; otherwise 0 after narrowing claims",
+      "estimated_card_hours": "not estimable until paired real-noise data and protocol are specified",
+      "reuse_basis": "Current candidate generates exposure/gamma views but no independent sensor-noise realization.",
+      "required_material": ["paired real-noise dataset or approved noise protocol", "sensor/camera metadata", "train/test split", "GPU authorization if training is chosen"],
+      "outputs": ["otherwise remove/qualify real-noise removal claims"],
       "status": "needs-material"
     }
-  ]
+  ],
+  "complete_run_count_if_all_current_numeric_claims_are_preserved": 12,
+  "complete_run_count_note": "Two controlled baseline runs plus five SICE ablation runs and five LOL ablation runs. This excludes any optional real-noise experiment and additional random seeds.",
+  "gpu_authorization": {
+    "autodl": "off",
+    "budget_hours": 0,
+    "pending_from_user": ["budget cap", "instance price", "private backup location", "shutdown method"]
+  }
 }

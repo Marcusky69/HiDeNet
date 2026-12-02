@@ -54,6 +54,78 @@ def test_photometric_mode_returns_two_views_with_same_geometry():
     assert not torch.equal(first, second)
 
 
+def test_training_protocol_names_keep_the_two_entry_points_distinct(tmp_path):
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    config = {
+        "data_root": str(data_root),
+        "work_dir": str(tmp_path / "work"),
+        "pairing_mode": "photometric_two_views",
+        "training_exposure": 1.0,
+        "training_gamma": 1.0,
+        "inference_gamma": 0.2,
+        "training_protocols": {
+            "main.py": "same_directory_distinct_files",
+            "ablation.py": "photometric_two_views",
+        },
+        "tasks": [{"id": "protocol-smoke", "kind": "train_smoke"}],
+    }
+    assert runner._config_errors(config) == []
+    config["training_protocols"]["ablation.py"] = "same_directory_distinct_files"
+    assert any("unsupported training protocol" in error for error in runner._config_errors(config))
+
+
+def test_external_ablation_list_uses_configured_source_root_and_logs_command(tmp_path):
+    pytest.importorskip("yaml")
+    source_root = tmp_path / "peerj_source"
+    source_root.mkdir()
+    config_dir = source_root / "configs"
+    config_dir.mkdir()
+    external_script = source_root / "ablation.py"
+    external_script.write_text(
+        "import sys\nprint('candidate list invoked:', ' '.join(sys.argv[1:]))\n",
+        encoding="utf-8",
+    )
+    external_config = config_dir / "ablation.yml"
+    external_config.write_text("{}\n", encoding="utf-8")
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    config = {
+        "run_id": "external-ablation-list",
+        "data_root": str(data_root),
+        "work_dir": str(tmp_path / "work"),
+        "device": "cpu",
+        "gpu_budget_hours": 0,
+        "pairing_mode": "photometric_two_views",
+        "training_exposure": 1.0,
+        "training_gamma": 1.0,
+        "inference_gamma": 0.2,
+        "training_protocols": {
+            "main.py": "same_directory_distinct_files",
+            "ablation.py": "photometric_two_views",
+        },
+        "tasks": [{
+            "id": "external-list",
+            "kind": "external_ablation",
+            "entry_point": "ablation.py",
+            "source_root": str(source_root),
+            "config_path": "configs/ablation.yml",
+            "operation": "list",
+            "execution_device": "cpu",
+        }],
+    }
+    config_path = tmp_path / "run.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    args = runner._parser().parse_args(["run", "--config", str(config_path)])
+    assert runner._command(args) == 0
+    state = json.loads((tmp_path / "work" / "state.json").read_text())
+    entry = state["tasks"]["external-list"]
+    assert entry["status"] == "complete"
+    assert "--config" in Path(entry["log"]).read_text()
+    assert "--list" in Path(entry["log"]).read_text()
+    assert runner._artifacts_valid(config, entry)
+
+
 def test_training_and_inference_gamma_are_independent():
     torch.manual_seed(5)
     model = HiDeNet(num=4, proxy_num=4, gamma=0.6).eval()
@@ -136,6 +208,32 @@ def test_artifact_skip_requires_matching_hash(tmp_path):
     assert runner._artifacts_valid({}, entry)
     artifact.write_text("changed")
     assert not runner._artifacts_valid({}, entry)
+
+
+def test_export_includes_external_generated_artifact_with_safe_archive_path(tmp_path):
+    external = tmp_path / "private-output" / "exp1" / "model.pth"
+    external.parent.mkdir(parents=True)
+    external.write_bytes(b"generated candidate checkpoint")
+    work_dir = tmp_path / "work"
+    config = {"work_dir": str(work_dir), "run_id": "external-export"}
+    state = {
+        "tasks": {
+            "external": {
+                "status": "complete",
+                "artifacts": [{
+                    "path": str(external),
+                    "sha256": runner._sha256(external),
+                    "bytes": external.stat().st_size,
+                    "archive_path": "external_ablation/exp1/model.pth",
+                }],
+            }
+        }
+    }
+    result = runner._export(config, state)
+    with zipfile.ZipFile(result["bundle"]) as archive:
+        assert archive.read("external_ablation/exp1/model.pth") == b"generated candidate checkpoint"
+        manifest = archive.read("export/SHA256SUMS.txt").decode()
+        assert "external_ablation/exp1/model.pth" in manifest
 
 
 def test_zero_gpu_budget_rejects_full_training():

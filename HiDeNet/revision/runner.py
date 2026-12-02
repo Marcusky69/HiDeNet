@@ -26,7 +26,12 @@ sys.path.insert(0, str(HIDENET_DIR))
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 PAIRING_MODES = {"same_directory_distinct_files", "photometric_two_views"}
-TASK_KINDS = {"evaluate_archives", "replay_weights", "train", "train_smoke"}
+TRAINING_PROTOCOLS = {
+    "main.py": "same_directory_distinct_files",
+    "ablation.py": "photometric_two_views",
+}
+TASK_KINDS = {"evaluate_archives", "replay_weights", "train", "train_smoke", "external_ablation"}
+EXTERNAL_ABLATION_OPERATIONS = {"list", "cpu_smoke", "reload_eval"}
 
 
 class RunnerError(RuntimeError):
@@ -110,6 +115,90 @@ def _path(config, value):
     return path.resolve()
 
 
+def _external_task_paths(config, task):
+    base_value = config.get("config_path") or config["data_root"]
+    base = Path(base_value).expanduser().resolve().parent
+    source_root = Path(task.get("source_root") or "").expanduser()
+    if not source_root.is_absolute():
+        source_root = base / source_root
+    source_root = source_root.resolve()
+    config_path = Path(task.get("config_path") or "").expanduser()
+    if not config_path.is_absolute():
+        config_path = source_root / config_path
+    return source_root, config_path.resolve()
+
+
+def _candidate_path(source_root, value):
+    path = Path(value).expanduser()
+    return (path if path.is_absolute() else Path(source_root) / path).resolve()
+
+
+def _external_ablation_settings(config, task):
+    import yaml
+
+    source_root, config_path = _external_task_paths(config, task)
+    with config_path.open(encoding="utf-8") as stream:
+        settings = yaml.safe_load(stream)
+    if not isinstance(settings, dict):
+        raise RunnerError(f"External ablation config must be a YAML mapping: {config_path}")
+    return source_root, config_path, settings
+
+
+def _external_ablation_errors(config):
+    errors = []
+    external_tasks = [task for task in config.get("tasks", []) if task.get("kind") == "external_ablation"]
+    if not external_tasks:
+        return errors
+    try:
+        import yaml  # noqa: F401
+    except ImportError as error:
+        return [f"external ablation requires PyYAML: {error}"]
+    for task in external_tasks:
+        operation = task.get("operation")
+        if operation == "list":
+            try:
+                _external_ablation_settings(config, task)
+            except Exception as error:
+                errors.append(f"{task['id']}: cannot read external ablation config: {error}")
+            continue
+        try:
+            source_root, _, settings = _external_ablation_settings(config, task)
+        except Exception as error:
+            errors.append(f"{task['id']}: cannot read external ablation config: {error}")
+            continue
+        if settings.get("device") != "cpu" or task.get("execution_device") != "cpu":
+            errors.append(f"{task['id']}: external ablation smoke tasks must use CPU")
+        output_value = settings.get("output_dir")
+        if not output_value:
+            errors.append(f"{task['id']}: external ablation config requires output_dir")
+        else:
+            output_dir = _candidate_path(source_root, output_value)
+            try:
+                output_dir.relative_to(REPO_ROOT)
+                errors.append(f"{task['id']}: external ablation output_dir must be outside the repository")
+            except ValueError:
+                pass
+        data = settings.get("data", {})
+        if not isinstance(data, dict):
+            errors.append(f"{task['id']}: external ablation config requires a data mapping")
+            continue
+        if task["operation"] == "cpu_smoke":
+            training = settings.get("training") or {}
+            if training.get("epochs") != 1:
+                errors.append(f"{task['id']}: cpu_smoke requires exactly one epoch")
+            train_dir = _candidate_path(source_root, data.get("train_low", ""))
+            if len(_image_files(train_dir)) != 1:
+                errors.append(f"{task['id']}: cpu_smoke requires exactly one training image in {train_dir}")
+            if not isinstance(training.get("patch_size"), int) or training["patch_size"] < 3:
+                errors.append(f"{task['id']}: cpu_smoke patch_size must be at least 3")
+        if task.get("operation") in {"cpu_smoke", "reload_eval"}:
+            test_dir = _candidate_path(source_root, data.get("test_low", ""))
+            reference_dir = _candidate_path(source_root, data.get("test_reference", ""))
+            if not _image_files(test_dir) or not _image_files(reference_dir):
+                errors.append(f"{task['id']}: external evaluation requires test and reference images")
+    return errors
+
+
 def _image_files(directory):
     path = Path(directory)
     if not path.is_dir():
@@ -138,6 +227,13 @@ def _config_errors(config):
         errors.append("gpu_budget_hours cannot be negative")
     if config.get("device", "cpu") not in {"cpu", "cuda"} and not str(config.get("device", "cpu")).startswith("cuda:"):
         errors.append("device must be cpu, cuda, or cuda:<index>")
+    protocols = config.get("training_protocols", {})
+    if not isinstance(protocols, dict):
+        errors.append("training_protocols must map entry-point names to pairing modes")
+        protocols = {}
+    for entry_point, pairing_mode in protocols.items():
+        if entry_point not in TRAINING_PROTOCOLS or pairing_mode != TRAINING_PROTOCOLS.get(entry_point):
+            errors.append(f"unsupported training protocol: {entry_point} -> {pairing_mode}")
     tasks = config.get("tasks")
     if not isinstance(tasks, list) or not tasks:
         errors.append("tasks must be a non-empty list")
@@ -166,6 +262,37 @@ def _config_errors(config):
             errors.append(f"{task_id} requires replay recipes")
         if task.get("kind") == "train" and int(task.get("steps", 0)) < 1:
             errors.append(f"{task_id} requires steps >= 1")
+        if task.get("kind") == "external_ablation":
+            if task.get("entry_point") != "ablation.py":
+                errors.append(f"{task_id} must use the external ablation.py entry point")
+            if task.get("operation") not in EXTERNAL_ABLATION_OPERATIONS:
+                errors.append(f"{task_id} operation must be one of {sorted(EXTERNAL_ABLATION_OPERATIONS)}")
+            if task.get("execution_device") != "cpu":
+                errors.append(f"{task_id} external ablation tasks are CPU-only")
+            if protocols.get("ablation.py") != "photometric_two_views":
+                errors.append("training_protocols must identify ablation.py as photometric_two_views")
+            source_root, config_path = _external_task_paths(config, task)
+            for label, path in (("source_root", source_root), ("config_path", config_path)):
+                try:
+                    path.relative_to(REPO_ROOT)
+                    errors.append(f"{task_id} {label} must remain outside the repository")
+                except ValueError:
+                    pass
+            if not source_root.is_dir():
+                errors.append(f"{task_id} external source_root does not exist: {source_root}")
+            if not config_path.is_file():
+                errors.append(f"{task_id} external config does not exist: {config_path}")
+    for task in config.get("tasks", []):
+        if task.get("kind") == "external_ablation" and task.get("operation") == "reload_eval":
+            preceding_smoke = any(
+                previous.get("kind") == "external_ablation"
+                and previous.get("operation") == "cpu_smoke"
+                and previous.get("source_root") == task.get("source_root")
+                and previous.get("config_path") == task.get("config_path")
+                for previous in config["tasks"][:config["tasks"].index(task)]
+            )
+            if not preceding_smoke:
+                errors.append(f"{task['id']} requires a preceding cpu_smoke task with the same source and config")
     return errors
 
 
@@ -198,6 +325,14 @@ def _asset_paths(config):
             training = config.get("training", {})
             if training.get("data_dir"):
                 assets.update(_image_files(_path(config, training["data_dir"])))
+        elif task["kind"] == "external_ablation":
+            source_root, config_path = _external_task_paths(config, task)
+            if source_root.is_dir():
+                for path in source_root.rglob("*"):
+                    if path.is_file() and path.suffix.lower() in {".py", ".yml", ".yaml", ".md"}:
+                        if not {".git", "__pycache__", ".pytest_cache", "results"}.intersection(path.parts):
+                            assets.add(path.resolve())
+            assets.add(config_path)
     return sorted(assets)
 
 
@@ -221,6 +356,13 @@ def _manifest(config):
                     path = _path(config, recipe[key])
                     if not path.exists():
                         errors.append(f"{task['id']}/{recipe.get('id')}: input missing: {path}")
+        elif task["kind"] == "external_ablation":
+            source_root, config_path = _external_task_paths(config, task)
+            entry_point = task.get("entry_point")
+            if not entry_point or not (source_root / entry_point).is_file():
+                errors.append(f"{task['id']} external entry point missing: {source_root / (entry_point or 'ablation.py')}")
+            if not config_path.is_file():
+                errors.append(f"{task['id']} external config missing: {config_path}")
     if config.get("csv_path") and not _path(config, config["csv_path"]).is_file():
         errors.append(f"metrics CSV missing: {_path(config, config['csv_path'])}")
     training = config.get("training", {})
@@ -293,10 +435,14 @@ def _environment(config):
 
 
 def _preflight(config, manifest, manifest_errors, identity, fingerprints):
-    errors = _config_errors(config) + manifest_errors
+    errors = _config_errors(config) + manifest_errors + _external_ablation_errors(config)
     warnings = []
     blocked = []
-    needs_lpips = any(task["kind"] == "evaluate_archives" for task in config["tasks"])
+    needs_lpips = any(
+        task["kind"] == "evaluate_archives"
+        or (task["kind"] == "external_ablation" and task.get("operation") == "reload_eval")
+        for task in config["tasks"]
+    )
     try:
         import torch
         if str(config.get("device", "cpu")).startswith("cuda") and not torch.cuda.is_available():
@@ -367,9 +513,11 @@ def _artifacts_valid(config, entry):
     return True
 
 
-def _remember_artifact(entry, path):
+def _remember_artifact(entry, path, archive_path=None):
     path = Path(path)
     record = {"path": str(path), "sha256": _sha256(path), "bytes": path.stat().st_size}
+    if archive_path is not None:
+        record["archive_path"] = str(archive_path)
     artifacts = [item for item in entry.get("artifacts", []) if item.get("path") != record["path"]]
     artifacts.append(record)
     entry["artifacts"] = artifacts
@@ -916,6 +1064,89 @@ def _train_task(config, task, entry, fingerprint, deadline, resume):
     return target_steps
 
 
+def _external_ablation_task(config, task, entry, fingerprint, deadline):
+    source_root, config_path, settings = _external_ablation_settings(config, task)
+    output_dir = _candidate_path(source_root, settings.get("output_dir", ""))
+    command = [sys.executable, "-u", str(source_root / task["entry_point"]), "--config", str(config_path)]
+    if task["operation"] == "list":
+        command.append("--list")
+    else:
+        command.extend(["--stage", "train" if task["operation"] == "cpu_smoke" else "eval"])
+        if task.get("experiments"):
+            command.extend(["--experiment", *task["experiments"]])
+    log_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", task["id"])
+    log_path = Path(config["work_dir"]) / "logs" / "external" / f"{log_name}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    timeout = None
+    if deadline is not None:
+        timeout = deadline - time.monotonic() - float(config.get("deadline_buffer_seconds", 0))
+        if timeout <= 0:
+            raise IntentionalInterruption("wall-clock deadline reached before external ablation task")
+    try:
+        result = subprocess.run(
+            command,
+            cwd=source_root,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+        )
+        log_text = result.stdout + result.stderr
+        returncode = result.returncode
+    except subprocess.TimeoutExpired as error:
+        stdout = error.stdout or ""
+        stderr = error.stderr or ""
+        if isinstance(stdout, bytes):
+            stdout = stdout.decode("utf-8", errors="replace")
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        log_text = stdout + stderr
+        log_path.write_text(log_text, encoding="utf-8")
+        _remember_artifact(entry, log_path)
+        if output_dir.is_dir():
+            for artifact in sorted(path for path in output_dir.rglob("*") if path.is_file() and not path.is_symlink()):
+                archive_path = Path("external_ablation") / artifact.relative_to(output_dir)
+                _remember_artifact(entry, artifact, archive_path)
+        raise IntentionalInterruption("external ablation task exceeded the deadline; candidate training is not resumable within an experiment") from error
+    log_path.write_text(log_text, encoding="utf-8")
+    _remember_artifact(entry, log_path)
+    if returncode:
+        raise RunnerError(f"external ablation command failed with exit code {returncode}; see {log_path}")
+    output_files = []
+    if task["operation"] != "list":
+        if task["operation"] == "reload_eval":
+            names = task.get("experiments") or list(settings.get("experiments", {}))
+            missing = [name for name in names if not (output_dir / name / "model.pth").is_file()]
+            if missing:
+                raise RunnerError(f"external ablation checkpoints missing before reload: {missing}")
+        output_files = sorted(path for path in output_dir.rglob("*") if path.is_file() and not path.is_symlink()) if output_dir.is_dir() else []
+        for artifact in output_files:
+            archive_path = Path("external_ablation") / artifact.relative_to(output_dir)
+            _remember_artifact(entry, artifact, archive_path)
+    summary_path = Path(config["work_dir"]) / "artifacts" / f"{log_name}-external.json"
+    _atomic_json(summary_path, {
+        "task_id": task["id"],
+        "fingerprint": fingerprint,
+        "operation": task["operation"],
+        "command": command,
+        "external_source_root": str(source_root),
+        "external_config": str(config_path),
+        "returncode": returncode,
+        "log": str(log_path),
+        "output_files": [{"path": str(path), "sha256": _sha256(path)} for path in output_files],
+    })
+    _remember_artifact(entry, summary_path)
+    entry.update({
+        "status": "complete",
+        "operation": task["operation"],
+        "log": str(log_path),
+        "summary": str(summary_path),
+        "output_files": [str(path) for path in output_files],
+    })
+    _event(Path(config["work_dir"]), "external_ablation_complete", task_id=task["id"], operation=task["operation"], returncode=returncode)
+
+
 def _plan(config, manifest, identity, fingerprints, preflight):
     tasks = []
     for task in config["tasks"]:
@@ -936,6 +1167,7 @@ def _plan(config, manifest, identity, fingerprints, preflight):
         "device": config.get("device", "cpu"),
         "gpu_budget_hours": float(config.get("gpu_budget_hours", 0)),
         "pairing_mode": config["pairing_mode"],
+        "training_protocols": config.get("training_protocols", {}),
         "training_exposure": config["training_exposure"],
         "training_gamma": config["training_gamma"],
         "inference_gamma": config["inference_gamma"],
@@ -966,28 +1198,40 @@ def _export(config, state, plan=None):
         "artifacts": [],
         "private_inputs_included": False,
     }
-    files = []
+    files = {}
     for candidate in [work / "state.json", work / "plan.json", work / "preflight.json", work / "logs" / "runner.jsonl"]:
         if candidate.is_file():
-            files.append(candidate)
+            files[candidate] = candidate.relative_to(work)
     for entry in state.get("tasks", {}).values():
         for artifact in entry.get("artifacts", []):
             path = Path(artifact["path"])
             if path.is_file():
-                files.append(path)
-    files = sorted(set(files))
+                archive_path = Path(artifact["archive_path"]) if artifact.get("archive_path") else None
+                if archive_path is None:
+                    try:
+                        archive_path = path.relative_to(work)
+                    except ValueError as error:
+                        raise RunnerError(f"external artifact has no archive_path: {path}") from error
+                if archive_path.is_absolute() or ".." in archive_path.parts:
+                    raise RunnerError(f"unsafe artifact archive path: {archive_path}")
+                if path in files and files[path] != archive_path:
+                    raise RunnerError(f"artifact has conflicting archive paths: {path}")
+                files[path] = archive_path
+    files = sorted(files.items(), key=lambda item: item[1].as_posix())
     lines = []
-    for path in files:
+    for path, archive_path in files:
         digest = _sha256(path)
-        lines.append(f"{digest}  {path.relative_to(work)}")
-        summary["artifacts"].append({"path": str(path.relative_to(work)), "sha256": digest, "bytes": path.stat().st_size})
+        lines.append(f"{digest}  {archive_path.as_posix()}")
+        summary["artifacts"].append({"path": archive_path.as_posix(), "sha256": digest, "bytes": path.stat().st_size})
     manifest_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     summary_path = export_dir / "summary.json"
     _atomic_json(summary_path, summary)
     bundle = export_dir / f"{config.get('run_id', 'revision-run')}.zip"
     temporary = bundle.with_suffix(".zip.tmp")
     with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in files + [manifest_path, summary_path]:
+        for path, archive_path in files:
+            archive.write(path, archive_path.as_posix())
+        for path in (manifest_path, summary_path):
             archive.write(path, path.relative_to(work))
     temporary.replace(bundle)
     digest = _sha256(bundle)
@@ -1061,6 +1305,8 @@ def _command(args):
                         processed = _replay_weights(config, task, entry, state, fingerprints[task["id"]], args.interrupt_after_items, processed, deadline)
                     elif task["kind"] in {"train", "train_smoke"}:
                         _train_task(config, task, entry, fingerprints[task["id"]], deadline, args.command == "resume" and not fingerprint_changed)
+                    elif task["kind"] == "external_ablation":
+                        _external_ablation_task(config, task, entry, fingerprints[task["id"]], deadline)
                     _save_state(config, state)
                 except IntentionalInterruption as error:
                     entry["status"] = "interrupted"
