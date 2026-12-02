@@ -110,4 +110,25 @@ unzip -t: No errors detected in compressed data.
 
 ## External candidate interruption boundary
 
-The candidate runner invokes each variant separately and records its `model.pth` only after validating the non-empty state dict and SHA-256. On `resume`, a completed variant is skipped only while that checkpoint hash still matches; changed or missing checkpoints are retrained. If a timeout interrupts a variant, earlier validated variants remain reusable, but the interrupted variant restarts at epoch 1. The candidate does not save optimizer, scheduler, epoch cursor, or RNG state; **no within-variant or optimizer/RNG resume is supported or claimed**. Full GPU candidate execution remains disabled. The reload/evaluation task verifies training checkpoint hashes before launching and writes its report to a fresh separate directory.
+The candidate runner invokes each variant separately and records its `model.pth` only after validating the non-empty state dict and SHA-256. On `resume`, a completed variant is skipped only while that checkpoint hash still matches; changed or missing checkpoints are retrained. If a timeout interrupts a variant, earlier validated variants remain reusable, but the interrupted variant restarts at epoch 1. The candidate does not save optimizer, scheduler, epoch cursor, or RNG state; so `cpu_smoke` supports no within-variant resume. Full GPU candidate execution remains disabled while the GPU budget is 0. The reload/evaluation task verifies training checkpoint hashes before launching and writes its report to a fresh separate directory.
+
+## Within-variant resume for the candidate two-view protocol (CPU)
+
+`resumable_train` was checked against the private candidate `ablation.py` on four synthetic 48×48 images (4 epochs, 32×32 patches, LR step 2, variants `exp1_baseline` and `exp5_full`). These runs validate the mechanism only; the losses are not paper results.
+
+| Step | Command | Result |
+|---|---|---|
+| Reference | candidate `run(config, experiments, "train")`, uninterrupted | two `model.pth` |
+| 1 | `runner run --interrupt-after-items 1` | exit 130, `exp1_baseline` stopped after epoch 1 |
+| 2 | `runner export` | 5 files including the partial `train_state.pt` |
+| 3 | `runner resume --interrupt-after-items 2` | exit 130, `exp1_baseline` at epoch 3 |
+| 4 | `runner resume --interrupt-after-items 3` | `exp1_baseline` complete; `exp5_full` stopped after epoch 3 |
+| 5 | `runner resume` | `exp5_full` resumed after epoch 3, both tasks complete |
+| 6 | `runner run` | both tasks skipped as verified |
+| 7 | `runner export` | 14 files, `private_inputs_included: false` |
+
+All tensors of both resumed `model.pth` files (36 and 130 keys) are bitwise equal to the uninterrupted reference. Not covered: CUDA determinism, `workers > 0`, and a stop inside an epoch (a hard kill loses at most the epoch in progress). The deadline path uses the same epoch-boundary stop but was not separately exercised against the candidate.
+
+## Archive metrics from images: two JPEG decoding protocols
+
+`evaluate_archives` now writes `per_image.csv` and per-archive image-derived means, and can score a second protocol in which JPEG inputs are decoded by an external `djpeg` (`alternate_jpeg_decoder`). On the full archives (15 + 15 + 150 predictions) the Pillow 12.3.0 / libjpeg-turbo decode differs from the archived CSV on SICE by +0.0206 dB PSNR and +0.0031 SSIM on average, while IJG libjpeg 9e `djpeg` matches the CSV PSNR/SSIM per image (|ΔPSNR| < 4e-6 dB). LPIPS behaves the opposite way (matches under Pillow, +0.0032 under IJG 9e), so both protocols are reported and neither is merged into the other. LOL inputs are PNG and agree under both.

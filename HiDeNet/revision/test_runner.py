@@ -509,3 +509,108 @@ def test_alternate_jpeg_decoder_applies_only_to_jpeg_inputs(tmp_path):
     assert np.array_equal(metrics.decode_rgb(tmp_path / "a.png", fake), pixels)
     assert metrics.decode_rgb(tmp_path / "a.JPG", fake).tolist() == [[[1, 2, 3]]]
     assert metrics.decode_rgb(tmp_path / "a.JPG").shape == (16, 16, 3)
+
+
+FAKE_RESUMABLE_SOURCE = """
+import random
+from pathlib import Path
+import torch
+ROOT = Path(__file__).resolve().parent
+class net(torch.nn.Module):
+    def __init__(self, width=2):
+        super().__init__()
+        self.layer = torch.nn.Conv2d(3, width, 3, padding=1)
+        self.out = torch.nn.Conv2d(width, 3, 1)
+    def forward(self, image):
+        return self.out(torch.relu(self.layer(image)))
+class PhotometricPairDataset(torch.utils.data.Dataset):
+    def __init__(self, paths, patch_size, exposure_range, gamma_range):
+        self.paths, self.exposure_range = paths, exposure_range
+    def __len__(self):
+        return len(self.paths)
+    def __getitem__(self, index):
+        image = torch.rand(3, 8, 8) * (index + 1) / len(self.paths)
+        return image * random.uniform(*self.exposure_range), image * random.uniform(*self.exposure_range)
+def training_images(data):
+    return sorted(Path(data["train_low"]).iterdir())
+def paired_loss(model, first, second, weights):
+    return ((model(first) - second) ** 2).mean() + weights["proxy"] * ((model(second) - first) ** 2).mean()
+def reference_train(config, name):
+    settings, seed = config["training"], config["seed"]
+    dataset = PhotometricPairDataset(training_images(config["data"]), None, settings["exposure_range"], None)
+    torch.manual_seed(seed)
+    model = net(**config["experiments"][name])
+    random.seed(seed)
+    torch.manual_seed(seed)
+    loader = torch.utils.data.DataLoader(dataset, batch_size=settings["batch_size"], shuffle=True,
+                                         num_workers=0, generator=torch.Generator().manual_seed(seed))
+    optimizer = torch.optim.Adam(model.parameters(), lr=settings["learning_rate"])
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=settings["lr_step_epochs"], gamma=settings["lr_multiplier"])
+    model.train()
+    for _ in range(settings["epochs"]):
+        for first, second in loader:
+            optimizer.zero_grad()
+            paired_loss(model, first, second, settings["loss_weights"]).backward()
+            optimizer.step()
+        scheduler.step()
+    return model.state_dict()
+"""
+
+
+def test_external_resumable_train_matches_uninterrupted_reference_and_exports_partial_state(tmp_path):
+    yaml = pytest.importorskip("yaml")
+    source = tmp_path / "source"
+    (source / "configs").mkdir(parents=True)
+    (source / "ablation.py").write_text(FAKE_RESUMABLE_SOURCE, encoding="utf-8")
+    folders = [tmp_path / name for name in ("train", "test", "reference")]
+    for offset, folder in enumerate(folders):
+        folder.mkdir()
+        for index in range(3):
+            Image.fromarray(np.full((8, 8, 3), 10 * offset + index, dtype=np.uint8)).save(folder / f"{index}.png")
+    settings = {
+        "device": "cpu", "seed": 7, "output_dir": str(tmp_path / "unused-output"),
+        "data": {key: str(path) for key, path in zip(("train_low", "test_low", "test_reference"), folders)},
+        "training": {"epochs": 5, "batch_size": 2, "patch_size": 8, "workers": 0, "learning_rate": 0.01,
+                     "lr_step_epochs": 2, "lr_multiplier": 0.5, "exposure_range": [0.6, 1.4], "gamma_range": [0.8, 1.2],
+                     "loss_weights": {"proxy": 2}},
+        "experiments": {"small": {"width": 2}, "large": {"width": 4}},
+    }
+    (source / "configs" / "ablation.yml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+    config = {
+        "run_id": "resumable", "data_root": str(tmp_path), "work_dir": str(tmp_path / "work"), "device": "cpu",
+        "gpu_budget_hours": 0, "pairing_mode": "photometric_two_views", "training_exposure": 1.0,
+        "training_gamma": 1.0, "inference_gamma": 0.2,
+        "training_protocols": {"main.py": "same_directory_distinct_files", "ablation.py": "photometric_two_views"},
+        "tasks": [{"id": "train", "kind": "external_ablation", "entry_point": "ablation.py", "source_root": str(source),
+                   "config_path": "configs/ablation.yml", "operation": "resumable_train", "execution_device": "cpu"}],
+    }
+    config_path = tmp_path / "run.json"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    parse = runner._parser().parse_args
+    assert runner._command(parse(["run", "--config", str(config_path), "--interrupt-after-items", "2"])) != 0
+    state = json.loads((tmp_path / "work" / "state.json").read_text())
+    assert state["tasks"]["train"]["status"] == "interrupted"
+    partial = [item for item in state["tasks"]["train"]["artifacts"] if item["path"].endswith("train_state.pt")]
+    assert len(partial) == 1 and torch.load(partial[0]["path"], weights_only=False)["epoch"] == 2
+    assert runner._command(parse(["export", "--config", str(config_path)])) == 0
+    with zipfile.ZipFile(next((tmp_path / "work").rglob("*.zip"))) as archive:
+        assert any(name.startswith("external_ablation/train/") and name.endswith("/train_state.pt") for name in archive.namelist())
+    assert runner._command(parse(["resume", "--config", str(config_path), "--interrupt-after-items", "2"])) != 0
+    assert runner._command(parse(["resume", "--config", str(config_path)])) == 0
+    state = json.loads((tmp_path / "work" / "state.json").read_text())
+    entry = state["tasks"]["train"]
+    assert entry["status"] == "complete"
+    sys.path.insert(0, str(source))
+    try:
+        sys.modules.pop("ablation", None)
+        import ablation
+        for name in ("small", "large"):
+            resumed = torch.load(entry["completed_experiments"][name]["path"], weights_only=True)
+            reference = ablation.reference_train(settings, name)
+            assert resumed.keys() == reference.keys()
+            assert all(torch.equal(resumed[key], reference[key]) for key in reference)
+    finally:
+        sys.path.remove(str(source))
+        sys.modules.pop("ablation", None)
+    assert runner._command(parse(["run", "--config", str(config_path)])) == 0
+    assert runner._command(parse(["export", "--config", str(config_path)])) == 0

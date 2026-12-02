@@ -32,7 +32,9 @@ TRAINING_PROTOCOLS = {
     "ablation.py": "photometric_two_views",
 }
 TASK_KINDS = {"evaluate_archives", "replay_weights", "train", "train_smoke", "external_ablation"}
-EXTERNAL_ABLATION_OPERATIONS = {"list", "cpu_smoke", "reload_eval"}
+EXTERNAL_ABLATION_OPERATIONS = {"list", "cpu_smoke", "resumable_train", "reload_eval"}
+EXTERNAL_TRAIN_OPERATIONS = {"cpu_smoke", "resumable_train"}
+RESUMABLE_STOP = 75
 
 
 class RunnerError(RuntimeError):
@@ -201,8 +203,11 @@ def _external_ablation_errors(config):
         except Exception as error:
             errors.append(f"{task['id']}: cannot read external ablation config: {error}")
             continue
-        if settings.get("device") != "cpu" or task.get("execution_device") != "cpu":
-            errors.append(f"{task['id']}: external ablation smoke tasks must use CPU")
+        if operation == "resumable_train" and float(config.get("gpu_budget_hours", 0)) > 0:
+            if settings.get("device") in (None, "auto") or task.get("execution_device") != settings.get("device"):
+                errors.append(f"{task['id']}: resumable_train requires an explicit device matching execution_device")
+        elif settings.get("device") != "cpu" or task.get("execution_device") != "cpu":
+            errors.append(f"{task['id']}: external ablation tasks must use CPU while gpu_budget_hours is 0")
         output_value = settings.get("output_dir")
         if not output_value:
             errors.append(f"{task['id']}: external ablation config requires output_dir")
@@ -226,7 +231,7 @@ def _external_ablation_errors(config):
                 errors.append(f"{task['id']}: cpu_smoke requires exactly one training image in {train_dir}")
             if not isinstance(training.get("patch_size"), int) or training["patch_size"] < 3:
                 errors.append(f"{task['id']}: cpu_smoke patch_size must be at least 3")
-        if task.get("operation") in {"cpu_smoke", "reload_eval"}:
+        if task.get("operation") in EXTERNAL_TRAIN_OPERATIONS | {"reload_eval"}:
             errors.extend(_external_data_overlap_errors(task["id"], source_root, settings))
             external_paths = _external_data_paths(source_root, settings)
             test_dir = external_paths["test_low"]
@@ -325,13 +330,13 @@ def _config_errors(config):
         if task.get("kind") == "external_ablation" and task.get("operation") == "reload_eval":
             preceding_smoke = any(
                 previous.get("kind") == "external_ablation"
-                and previous.get("operation") == "cpu_smoke"
+                and previous.get("operation") in EXTERNAL_TRAIN_OPERATIONS
                 and previous.get("source_root") == task.get("source_root")
                 and previous.get("config_path") == task.get("config_path")
                 for previous in config["tasks"][:config["tasks"].index(task)]
             )
             if not preceding_smoke:
-                errors.append(f"{task['id']} requires a preceding cpu_smoke task with the same source and config")
+                errors.append(f"{task['id']} requires a preceding training task with the same source and config")
     return errors
 
 
@@ -374,7 +379,7 @@ def _asset_paths(config):
                         if not {".git", "__pycache__", ".pytest_cache", "results"}.intersection(path.parts):
                             assets.add(path.resolve())
             assets.add(config_path)
-            if task.get("operation") in {"cpu_smoke", "reload_eval"}:
+            if task.get("operation") in EXTERNAL_TRAIN_OPERATIONS | {"reload_eval"}:
                 try:
                     import yaml
                     _, _, settings = _external_ablation_settings(config, task)
@@ -1157,7 +1162,7 @@ def _train_task(config, task, entry, fingerprint, deadline, resume):
     return target_steps
 
 
-def _external_ablation_task(config, task, entry, fingerprint, deadline, state):
+def _external_ablation_task(config, task, entry, fingerprint, deadline, state, stop_after_epochs=None):
     import yaml
     import torch
 
@@ -1174,7 +1179,7 @@ def _external_ablation_task(config, task, entry, fingerprint, deadline, state):
     commands = []
     log_lines = []
 
-    def run(command):
+    def run(command, resumable=None):
         timeout = None if deadline is None else deadline - time.monotonic() - float(config.get("deadline_buffer_seconds", 0))
         if timeout is not None and timeout <= 0:
             raise IntentionalInterruption("wall-clock deadline reached before external ablation operation")
@@ -1190,9 +1195,19 @@ def _external_ablation_task(config, task, entry, fingerprint, deadline, state):
             log_path.write_text("\n".join(log_lines), encoding="utf-8")
             _remember_artifact(entry, log_path)
             _save_state(config, state)
+            if resumable is not None:
+                resumable()
+                _save_state(config, state)
+                raise IntentionalInterruption("external variant timed out; it resumes from its last saved epoch checkpoint") from error
             raise IntentionalInterruption("external variant timed out; completed variant checkpoints are retained, but the interrupted variant restarts from epoch 1 (optimizer/RNG resume is unsupported)") from error
         commands.append(command)
         log_lines.append(result.stdout + result.stderr)
+        if resumable is not None and result.returncode == RESUMABLE_STOP:
+            log_path.write_text("\n".join(log_lines), encoding="utf-8")
+            _remember_artifact(entry, log_path)
+            resumable()
+            _save_state(config, state)
+            raise IntentionalInterruption("external variant stopped at an epoch boundary; full training checkpoint saved for resume")
         if result.returncode:
             log_path.write_text("\n".join(log_lines), encoding="utf-8")
             _remember_artifact(entry, log_path)
@@ -1243,13 +1258,53 @@ def _external_ablation_task(config, task, entry, fingerprint, deadline, state):
             if checkpoint not in output_files:
                 output_files.append(checkpoint)
         entry["completed_experiments"] = completed
+    elif operation == "resumable_train":
+        run_dir = Path(entry.get("run_output_dir") or work / "external_ablation_runs" / f"{log_name}-{fingerprint[:12]}")
+        run_dir.mkdir(parents=True, exist_ok=True)
+        entry["run_output_dir"] = str(run_dir)
+        runtime_config = run_dir / "runtime.yml"
+        runtime_settings = dict(settings)
+        runtime_settings["output_dir"] = str(run_dir)
+        runtime_config.write_text(yaml.safe_dump(runtime_settings, sort_keys=False), encoding="utf-8")
+        completed = entry.setdefault("completed_experiments", {})
+        for name in names:
+            record = completed.get(name, {})
+            variant_dir = run_dir / name
+            checkpoint = variant_dir / "model.pth"
+            if checkpoint.is_file() and record.get("sha256") == _sha256(checkpoint):
+                output_files.append(checkpoint)
+                continue
+            completed.pop(name, None)
+            checkpoint.unlink(missing_ok=True)
+            archive_dir = Path("external_ablation") / log_name / name
+
+            def remember_partial(variant_dir=variant_dir, archive_dir=archive_dir):
+                partial = variant_dir / "train_state.pt"
+                if partial.is_file():
+                    _remember_artifact(entry, partial, archive_dir / "train_state.pt")
+
+            command = [sys.executable, "-u", str(Path(__file__).with_name("external_resumable_train.py")),
+                       "--source-root", str(source_root), "--config", str(runtime_config), "--experiment", name,
+                       "--output-dir", str(variant_dir), "--identity", fingerprint]
+            if deadline is not None:
+                command.extend(["--deadline-seconds", str(max(0.0, deadline - time.monotonic() - float(config.get("deadline_buffer_seconds", 0))))])
+            if stop_after_epochs is not None:
+                command.extend(["--stop-after-epochs", str(stop_after_epochs)])
+            run(command, resumable=remember_partial)
+            if not checkpoint.is_file() or checkpoint.stat().st_size == 0:
+                raise RunnerError(f"resumable training did not create expected checkpoint for {name}")
+            for filename in ("model.pth", "train_state.pt", "history.json"):
+                _remember_artifact(entry, variant_dir / filename, archive_dir / filename)
+            completed[name] = {"path": str(checkpoint), "sha256": _sha256(checkpoint), "bytes": checkpoint.stat().st_size}
+            _save_state(config, state)
+            output_files.append(checkpoint)
     else:
         train_task = next((candidate for candidate in config["tasks"][:config["tasks"].index(task)]
-                           if candidate.get("kind") == "external_ablation" and candidate.get("operation") == "cpu_smoke"
+                           if candidate.get("kind") == "external_ablation" and candidate.get("operation") in EXTERNAL_TRAIN_OPERATIONS
                            and candidate.get("source_root") == task.get("source_root")
                            and candidate.get("config_path") == task.get("config_path")), None)
         if train_task is None:
-            raise RunnerError("reload_eval requires a preceding matching cpu_smoke task")
+            raise RunnerError("reload_eval requires a preceding matching training task")
         train_entry = state["tasks"][train_task["id"]]
         completed = train_entry.get("completed_experiments", {})
         for name in names:
@@ -1490,7 +1545,7 @@ def _command(args):
                     elif task["kind"] in {"train", "train_smoke"}:
                         _train_task(config, task, entry, fingerprints[task["id"]], deadline, args.command == "resume" and not fingerprint_changed)
                     elif task["kind"] == "external_ablation":
-                        _external_ablation_task(config, task, entry, fingerprints[task["id"]], deadline, state)
+                        _external_ablation_task(config, task, entry, fingerprints[task["id"]], deadline, state, args.interrupt_after_items)
                     _save_state(config, state)
                 except IntentionalInterruption as error:
                     entry["status"] = "interrupted"
