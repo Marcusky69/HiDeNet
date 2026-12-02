@@ -1,8 +1,29 @@
 import importlib.metadata
+import io
+import subprocess
+from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, features
+
+JPEG_SUFFIXES = {".jpg", ".jpeg"}
+
+
+def decode_rgb(path, djpeg=None):
+    """Decode to RGB uint8. JPEG pixels depend on the decoder library, so an
+    external djpeg (e.g. IJG libjpeg 9) can be named to reproduce another protocol."""
+    path = Path(path)
+    if djpeg and path.suffix.lower() in JPEG_SUFFIXES:
+        raw = subprocess.run([str(djpeg), "-pnm", str(path)], capture_output=True, check=True).stdout
+        return np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"))
+    return np.asarray(Image.open(path).convert("RGB"))
+
+
+def djpeg_version(djpeg):
+    result = subprocess.run([str(djpeg), "-verbose", "-version"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    lines = (result.stderr + result.stdout).strip().splitlines()
+    return lines[0] if lines else "unknown"
 
 
 def ssim(prediction, target):
@@ -47,12 +68,12 @@ def calculate_psnr(target, reference):
     return 10.0 * np.log10(255.0 * 255.0 / np.mean(np.square(difference)))
 
 
-def calculate_lpips(prediction_path, reference_path, reference_size):
+def calculate_lpips(prediction_path, reference_path, reference_size, djpeg=None):
     import lpips
     import torch
 
-    prediction = np.asarray(Image.open(prediction_path).convert("RGB"))
-    reference = np.asarray(Image.open(reference_path).convert("RGB"))
+    prediction = decode_rgb(prediction_path, djpeg)
+    reference = decode_rgb(reference_path, djpeg)
     width, height = reference_size
     prediction = cv2.resize(prediction, (width, height))
     reference = cv2.resize(reference, (width, height))
@@ -73,22 +94,32 @@ def metric_versions():
         "torchvision": torchvision.__version__,
         "opencv": cv2.__version__,
         "pillow": importlib.metadata.version("Pillow"),
+        "numpy": np.__version__,
+        "pillow_libjpeg": features.version("jpg"),
+        "pillow_libjpeg_turbo": bool(features.check_feature("libjpeg_turbo")),
+        "pillow_zlib": features.version("zlib"),
+        "opencv_codecs": [
+            " ".join(line.split())
+            for line in cv2.getBuildInformation().splitlines()
+            if line.strip().startswith(("JPEG:", "PNG:"))
+        ],
         "lpips": importlib.metadata.version("lpips"),
         "psnr_ssim": "HiDeNet/measure.py algorithm (RGB uint8, PIL default resize; SSIM Gaussian 11x11 sigma=1.5)",
         "lpips_input": "LPIPS-Alex v0.1, RGB, cv2.resize default interpolation, [-1,1]",
     }
 
 
-def evaluate_pair(prediction_path, reference_path):
-    prediction = Image.open(prediction_path).convert("RGB")
-    reference = Image.open(reference_path).convert("RGB")
+def evaluate_pair(prediction_path, reference_path, djpeg=None):
+    prediction = Image.fromarray(decode_rgb(prediction_path, djpeg))
+    reference = Image.fromarray(decode_rgb(reference_path, djpeg))
     resized = prediction.resize(reference.size)
     pred_array = np.asarray(resized)
     ref_array = np.asarray(reference)
     return {
         "psnr": float(calculate_psnr(pred_array, ref_array)),
         "ssim": float(calculate_ssim(pred_array, ref_array)),
-        "lpips_alex": calculate_lpips(prediction_path, reference_path, reference.size),
+        "lpips_alex": calculate_lpips(prediction_path, reference_path, reference.size, djpeg),
         "prediction_size": list(prediction.size),
         "reference_size": list(reference.size),
+        "resized": prediction.size != reference.size,
     }

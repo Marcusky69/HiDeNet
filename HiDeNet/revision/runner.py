@@ -291,6 +291,8 @@ def _config_errors(config):
             for archive in task.get("archives", []):
                 if archive.get("reference_mode") not in {"same_name", "sice_exposure_scene"}:
                     errors.append(f"{task_id}/{archive.get('id')}: unsupported reference_mode")
+                if "expected_count" in archive and int(archive["expected_count"]) < 1:
+                    errors.append(f"{task_id}/{archive.get('id')}: expected_count must be positive")
                 if archive.get("split", "test").lower().startswith("train"):
                     errors.append(f"{task_id}/{archive.get('id')}: refusing to evaluate a training split")
                 if "test" not in archive.get("split", "test").lower():
@@ -341,6 +343,8 @@ def _asset_paths(config):
         assets.add(csv_path)
     for task in config.get("tasks", []):
         if task["kind"] == "evaluate_archives":
+            if task.get("alternate_jpeg_decoder"):
+                assets.add(Path(task["alternate_jpeg_decoder"]["djpeg"]).expanduser().resolve())
             for archive in task["archives"]:
                 for key in ("prediction_dir", "reference_dir", "input_dir"):
                     if archive.get(key):
@@ -609,6 +613,8 @@ def _evaluate_archives(config, task, entry, state, fingerprint, max_items, proce
     if metrics.calculate_lpips.model is None:
         metrics.calculate_lpips.model = lpips.LPIPS(net="alex", verbose=False).eval().cpu()
     rows = _csv_rows(config)
+    alternate = task.get("alternate_jpeg_decoder")
+    djpeg = str(Path(alternate["djpeg"]).expanduser().resolve()) if alternate else None
     processed = 0
     total = 0
     for archive in task["archives"]:
@@ -639,6 +645,8 @@ def _evaluate_archives(config, task, entry, state, fingerprint, max_items, proce
             missing = sorted(csv_names - prediction_names)[:5]
             extra = sorted(prediction_names - csv_names)[:5]
             raise RunnerError(f"prediction/CSV file set mismatch for {prefix}: missing={missing}, extra={extra}")
+        if "expected_count" in archive and len(predictions) != int(archive["expected_count"]):
+            raise RunnerError(f"{archive['id']}: expected {archive['expected_count']} predictions, found {len(predictions)}")
         seen = set()
         for prediction in predictions:
             filename = prediction.name
@@ -687,6 +695,10 @@ def _evaluate_archives(config, task, entry, state, fingerprint, max_items, proce
                     "csv": expected_metrics,
                     "delta": {key: scores[key] - expected_metrics[key] for key in expected_metrics},
                 }
+                if djpeg:
+                    alt_scores = metrics.evaluate_pair(prediction, reference, djpeg)
+                    record["metrics_alternate"] = alt_scores
+                    record["delta_alternate"] = {key: alt_scores[key] - expected_metrics[key] for key in expected_metrics}
                 _atomic_json(item_path, record)
                 entry.setdefault("items", {})[item_key] = {"path": str(item_path), "sha256": _sha256(item_path)}
                 _remember_artifact(entry, item_path)
@@ -705,13 +717,49 @@ def _evaluate_archives(config, task, entry, state, fingerprint, max_items, proce
         record = json.loads(item.read_text(encoding="utf-8"))
         if record.get("task_fingerprint") == fingerprint:
             records.append(record)
+    protocols = {"default": ("metrics", "delta")}
+    if djpeg:
+        protocols[alternate.get("id", "alternate")] = ("metrics_alternate", "delta_alternate")
+    keys = ("psnr", "ssim", "lpips_alex")
+    archive_means = {}
+    per_image_path = output_dir / "per_image.csv"
+    with per_image_path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["archive_id", "prediction", "reference", "prediction_size", "reference_size", "resized",
+                         "protocol", "psnr", "ssim", "lpips_alex", "csv_psnr", "csv_ssim", "csv_lpips_alex",
+                         "delta_psnr", "delta_ssim", "delta_lpips_alex", "prediction_sha256", "reference_sha256"])
+        for archive in task["archives"]:
+            group = sorted((r for r in records if r["archive_id"] == archive["id"]), key=lambda r: r["prediction"])
+            archive_means[archive["id"]] = {"count": len(group), "csv": {key: float(np.mean([r["csv"][key] for r in group])) for key in keys}}
+            for name, (metric_key, delta_key) in protocols.items():
+                archive_means[archive["id"]][name] = {
+                    **{key: float(np.mean([r[metric_key][key] for r in group])) for key in keys},
+                    **{f"max_abs_delta_{key}": float(np.max(np.abs([r[delta_key][key] for r in group]))) for key in keys},
+                }
+                for r in group:
+                    scores = r[metric_key]
+                    writer.writerow([r["archive_id"], r["prediction"], r["reference"],
+                                     "x".join(map(str, scores["prediction_size"])), "x".join(map(str, scores["reference_size"])),
+                                     scores.get("resized"), name, *(repr(scores[key]) for key in keys),
+                                     *(repr(r["csv"][key]) for key in keys), *(repr(r[delta_key][key]) for key in keys),
+                                     r["prediction_sha256"], r["reference_sha256"]])
+    _remember_artifact(entry, per_image_path)
+    versions = metrics.metric_versions()
+    if djpeg:
+        versions["alternate_jpeg_decoder"] = {
+            "id": alternate.get("id", "alternate"),
+            "version": metrics.djpeg_version(djpeg),
+            "sha256": _sha256(djpeg),
+            "scope": "JPEG inputs of PSNR, SSIM and LPIPS; other formats use the default decoder",
+        }
     summary = {
         "task_id": task["id"],
         "task_fingerprint": fingerprint,
         "archive_count": len(task["archives"]),
         "item_count": len(records),
-        "metrics_versions": metrics.metric_versions(),
+        "metrics_versions": versions,
         "csv_full_means_recomputed_from_csv_only": _csv_means(rows),
+        "archive_means_recomputed_from_images": archive_means,
         "archive_predictions_recomputed": True,
     }
     _atomic_json(summary_path, summary)

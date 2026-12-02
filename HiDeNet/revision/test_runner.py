@@ -497,3 +497,15 @@ def test_metric_implementation_matches_fixed_rgb_reference():
     assert np.isinf(metrics.calculate_psnr(identical, reference))
     assert metrics.calculate_ssim(identical, reference) == pytest.approx(1.0)
     assert metrics.calculate_psnr(brighter, reference) == pytest.approx(28.1308036)
+
+
+def test_alternate_jpeg_decoder_applies_only_to_jpeg_inputs(tmp_path):
+    pixels = np.random.default_rng(0).integers(0, 255, (16, 16, 3), dtype=np.uint8)
+    Image.fromarray(pixels).save(tmp_path / "a.png")
+    Image.fromarray(pixels).save(tmp_path / "a.JPG", quality=90)
+    fake = tmp_path / "djpeg"
+    fake.write_text("#!/bin/sh\nprintf 'P6\\n1 1\\n255\\n\\001\\002\\003'\n", encoding="utf-8")
+    fake.chmod(0o755)
+    assert np.array_equal(metrics.decode_rgb(tmp_path / "a.png", fake), pixels)
+    assert metrics.decode_rgb(tmp_path / "a.JPG", fake).tolist() == [[[1, 2, 3]]]
+    assert metrics.decode_rgb(tmp_path / "a.JPG").shape == (16, 16, 3)
