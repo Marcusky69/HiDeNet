@@ -216,3 +216,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Private revision inputs, checkpoints, and exported runs
+/HiDeNet/data/
+/HiDeNet/results/
+/HiDeNet/weights/
+/HiDeNet/revision/private_inputs/
+/HiDeNet/revision/runs/

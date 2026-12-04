@@ -1,0 +1,6 @@
+lpips==0.1.4
+opencv-python-headless==4.10.0.84
+numpy==2.2.6
+scipy==1.15.3
+Pillow==12.3.0
+PyYAML==6.0.4

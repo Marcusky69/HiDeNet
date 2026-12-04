@@ -1,0 +1,69 @@
+{
+  "run_id": "lol-controlled",
+  "data_root": "<PRIVATE_ROOT>/lol_controlled/data",
+  "work_dir": "<PRIVATE_ROOT>/lol_controlled/runner-work",
+  "device": "<DEVICE>",
+  "gpu_budget_hours": <GPU_BUDGET_HOURS>,
+  "pairing_mode": "photometric_two_views",
+  "training_protocols": {
+    "main.py": "same_directory_distinct_files",
+    "ablation.py": "photometric_two_views"
+  },
+  "training_exposure": 1.0,
+  "training_gamma": 1.0,
+  "inference_gamma": 0.14,
+  "deadline_buffer_seconds": 0,
+  "torch_home": "<PRIVATE_ROOT>/torch-cache",
+  "controlled_comparisons": [
+    [
+      "lol-pairlie-original",
+      "lol-hidenet-full"
+    ]
+  ],
+  "tasks": [
+    {
+      "id": "lol-pairlie-original",
+      "kind": "external_ablation",
+      "entry_point": "ablation.py",
+      "source_root": "<PRIVATE_ROOT>/supplement/peerj_source",
+      "config_path": "<PRIVATE_ROOT>/lol_controlled/configs/pairlie_original.yml",
+      "operation": "resumable_train",
+      "execution_device": "<DEVICE>"
+    },
+    {
+      "id": "lol-hidenet-full",
+      "kind": "external_ablation",
+      "entry_point": "ablation.py",
+      "source_root": "<PRIVATE_ROOT>/supplement/peerj_source",
+      "config_path": "<PRIVATE_ROOT>/lol_controlled/configs/hidenet_full.yml",
+      "operation": "resumable_train",
+      "execution_device": "<DEVICE>"
+    },
+    {
+      "id": "lol-pairlie-original-eval",
+      "kind": "external_ablation",
+      "entry_point": "ablation.py",
+      "source_root": "<PRIVATE_ROOT>/supplement/peerj_source",
+      "config_path": "<PRIVATE_ROOT>/lol_controlled/configs/pairlie_original.yml",
+      "operation": "controlled_eval",
+      "execution_device": "<DEVICE>",
+      "splits": [
+        "val",
+        "test"
+      ]
+    },
+    {
+      "id": "lol-hidenet-full-eval",
+      "kind": "external_ablation",
+      "entry_point": "ablation.py",
+      "source_root": "<PRIVATE_ROOT>/supplement/peerj_source",
+      "config_path": "<PRIVATE_ROOT>/lol_controlled/configs/hidenet_full.yml",
+      "operation": "controlled_eval",
+      "execution_device": "<DEVICE>",
+      "splits": [
+        "val",
+        "test"
+      ]
+    }
+  ]
+}

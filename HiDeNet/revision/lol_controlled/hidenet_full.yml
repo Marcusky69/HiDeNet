@@ -1,0 +1,39 @@
+# Controlled LOL comparison draft. Both tasks must keep data, seed, training and evaluation identical.
+data:
+  train_low: <PRIVATE_ROOT>/lol_controlled/data/train_low
+  train_manifest: <PRIVATE_ROOT>/lol_controlled/manifests/train.csv
+  val_manifest: <PRIVATE_ROOT>/lol_controlled/manifests/val.csv
+  test_manifest: <PRIVATE_ROOT>/lol_controlled/manifests/test.csv
+  val_low: <PRIVATE_ROOT>/lol_controlled/data/val_low
+  val_reference: <PRIVATE_ROOT>/lol_controlled/data/val_reference
+  test_low: <PRIVATE_ROOT>/lol_controlled/data/test_low
+  test_reference: <PRIVATE_ROOT>/lol_controlled/data/test_reference
+
+output_dir: <PRIVATE_ROOT>/lol_controlled/outputs/hidenet_full
+device: <DEVICE>
+seed: 123456789
+
+training:
+  epochs: 400
+  batch_size: 1
+  patch_size: 128
+  workers: 0
+  learning_rate: 0.0001
+  lr_step_epochs: 100
+  lr_multiplier: 0.5
+  exposure_range: [0.6, 1.4]
+  gamma_range: [0.8, 1.2]
+  loss_weights:
+    proxy: 500
+    reflectance: 1
+    retinex: 1
+
+evaluation:
+  enhancement_gamma: 0.14
+  checkpoint: final_epoch
+
+experiments:
+  exp5_full:
+    use_n_net: true
+    use_multiscale: true
+    use_hierarchical_fusion: true

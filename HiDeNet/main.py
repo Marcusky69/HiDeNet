@@ -20,6 +20,7 @@ parser.add_argument('--snapshots', type=int, default=20, help='Snapshots')
 parser.add_argument('--start_iter', type=int, default=1, help='Starting Epoch')
 parser.add_argument('--lr', type=float, default=1e-4, help='Learning Rate. Default=1e-4')
 parser.add_argument('--gpu_mode', type=bool, default=True)
+parser.add_argument('--device', type=str, default='cuda', help='training device, e.g. cuda or cpu')
 parser.add_argument('--threads', type=int, default=0, help='number of threads for data loader to use')
 parser.add_argument('--decay', type=int, default='100', help='learning rate decay type')
 parser.add_argument('--gamma', type=float, default=0.5, help='learning rate decay factor for step decay')
@@ -34,8 +35,9 @@ def seed_torch(seed=opt.seed):
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
-    torch.cuda.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
     os.environ['PYTHONHASHSEED'] = str(seed)
 seed_torch()
 cudnn.benchmark = True
@@ -46,8 +48,8 @@ def train():
     for iteration, batch in enumerate(training_data_loader, 1):
 
         im1, im2, file1, file2 = batch[0], batch[1], batch[2], batch[3]
-        im1 = im1.cuda()
-        im2 = im2.cuda()
+        im1 = im1.to(device)
+        im2 = im2.to(device)
         L1, R1, X1 = model(im1)
         L2, R2, X2 = model(im2)   
         loss1 = C_loss(R1, R2)
@@ -69,8 +71,8 @@ def checkpoint(epoch):
     torch.save(model.state_dict(), model_out_path)
     print("Checkpoint saved to {}".format(model_out_path))
 
-cuda = opt.gpu_mode
-if cuda and not torch.cuda.is_available():
+device = torch.device(opt.device)
+if device.type == 'cuda' and not torch.cuda.is_available():
     raise Exception("No GPU found, please run without --cuda")
 
 print('===> Loading datasets')
@@ -78,7 +80,7 @@ train_set = get_training_set(opt.data_train)
 training_data_loader = DataLoader(dataset=train_set, num_workers=opt.threads, batch_size=opt.batchSize, shuffle=True)
 
 print('===> Building model ')
-model= net().cuda()
+model= net().to(device)
 optimizer = optim.Adam(model.parameters(), lr=opt.lr, betas=(0.9, 0.999), eps=1e-8)
 
 milestones = []
