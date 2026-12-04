@@ -74,6 +74,7 @@ def main(argv=None):
         identity["model_sha256"] = config["model"]["sha256"]
     epoch = 0
     history = []
+    epoch_seconds = []
     if state_path.is_file():
         saved = torch.load(state_path, map_location="cpu", weights_only=False)
         if saved["identity"] != identity:
@@ -89,6 +90,7 @@ def main(argv=None):
             torch.cuda.set_rng_state_all(saved["cuda_rng"])
         epoch = saved["epoch"]
         history = saved["history"]
+        epoch_seconds = saved.get("epoch_seconds", [])
         print(f"resumed {args.experiment} after epoch {epoch}", flush=True)
 
     model.train()
@@ -101,6 +103,8 @@ def main(argv=None):
         if args.deadline_seconds is not None and time.monotonic() - started + 1.5 * longest >= args.deadline_seconds:
             print(f"deadline stop after epoch {epoch}", flush=True)
             return RESUMABLE_STOP
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
         epoch_started = time.monotonic()
         total = 0.0
         for first, second in loader:
@@ -110,21 +114,29 @@ def main(argv=None):
             optimizer.step()
             total += loss.detach().item() * first.size(0)
         scheduler.step()
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        elapsed = time.monotonic() - epoch_started
         epoch += 1
         done_here += 1
         history.append(total / len(dataset))
+        epoch_seconds.append(elapsed)
         _atomic_save(torch, {
-            "identity": identity, "epoch": epoch, "history": history,
+            "identity": identity, "epoch": epoch, "history": history, "epoch_seconds": epoch_seconds,
             "model": model.state_dict(), "optimizer": optimizer.state_dict(), "scheduler": scheduler.state_dict(),
             "python_rng": random.getstate(), "torch_rng": torch.get_rng_state(), "loader_rng": generator.get_state(),
             "cuda_rng": torch.cuda.get_rng_state_all() if device.type == "cuda" else None,
         }, state_path)
-        longest = max(longest, time.monotonic() - epoch_started)
-        print(f"  epoch {epoch}/{settings['epochs']}, loss {history[-1]:.6f}", flush=True)
+        longest = max(longest, elapsed)
+        print(f"  epoch {epoch}/{settings['epochs']}, loss {history[-1]:.6f}, seconds {elapsed:.3f}", flush=True)
 
     _atomic_save(torch, model.state_dict(), args.output_dir / "model.pth")
     (args.output_dir / "history.json").write_text(
-        json.dumps({"experiment": args.experiment, "epochs": epoch, "epoch_mean_loss": history}, indent=2), encoding="utf-8")
+        json.dumps({
+            "experiment": args.experiment, "epochs": epoch, "epoch_mean_loss": history,
+            "epoch_seconds": epoch_seconds,
+            "timing_method": "wall clock around the training loader and scheduler with CUDA synchronization; excludes checkpoint serialization",
+        }, indent=2), encoding="utf-8")
     return 0
 
 

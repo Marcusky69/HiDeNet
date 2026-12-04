@@ -94,44 +94,112 @@
 
 ## 迁移到 AutoDL
 
-目录约定（`ROOT` 为实例上的私有根目录，例如 `/root/autodl-tmp/hidenet/private_inputs`）：
+### 私有输入包与可达性
 
-```text
-$ROOT/lol_official/{our485,eval15}/{low,high}   LOLdataset.zip 解压结果（zip SHA-256 见上）
-$ROOT/lol_controlled/data/                      由 lol_split 物化：train_low 420、val_low/val_reference 41、test_low/test_reference 15
-$ROOT/lol_controlled/manifests/                 由 lol_split 生成，应与本目录 manifests/ 逐字节相同
-$ROOT/lol_controlled/pairlie_upstream/net/net.py  PairLIE 原版网络（SHA-256 1b2942aa…3008）
-$ROOT/lol_controlled/configs/                   render.sh 的输出
-$ROOT/lol_controlled/runner-work/               状态、权重、日志、导出包
-$ROOT/supplement/peerj_source/                  候选源码（ablation.py、utils.py 等）
-$ROOT/torch-cache/hub/checkpoints/alexnet-owt-7be5be79.pth  LPIPS 用，开机前预下载
+AutoDL 输入包保存在仓库外，不应提交到 Git。当前已构建的包为 401,786,333 bytes（383.17 MiB），超过约 200 MiB 的单文件传输建议阈值：
+
+- 完整 ZIP SHA-256：`e1a0a1241a0072f38d84d398dbf4fdc79f49c22f0ad817f54fed66b2994cb06e`
+- 分片：`HiDeNet_AutoDL_inputs.zip.part-01` 188,743,680 bytes，SHA-256 `659a377ab22775084a590d7b1a6c9f2a8e4e51f4535cefb2e063ebb28b220c05`
+- `part-02` 188,743,680 bytes，SHA-256 `827e292791484c4a75296d9c856b44c2d13ff32be8cc880cc8d1f7a4acb8f34a`
+- `part-03` 24,298,973 bytes，SHA-256 `b6c30fb5d9f9d6020ece11739437b788d3192394f7010d35d837af82cbc51cb2`
+- ZIP 内有 562 个成员；`SHA256SUMS.txt` 校验 561 个文件，另有 component hash 清单。
+
+包内组件摘要：对组件内排序后的 `<file_sha256>  <archive_path>\n` 记录再计算 SHA-256。
+
+| 组件 | 文件数 | 摘要 |
+|---|---:|---|
+| 冻结的 420/41/15 图像数据 | 532 | `1e05353d81c858b269cda328fdcb44d7b12ddc0e45a67a5ba851d7130369bf89` |
+| 划分清单与 timing manifest | 6 | `f430a1e0e906c4f3cd923eb70c94106d2cc0b1890e9a1d02376fd9affa69bb44` |
+| PairLIE 原版网络文件 | 1 | `66457b8d08eb375684a547e4af818ffcd5a682184178324cf29b6a70f57c97dd` |
+| 8 个训练场景 timing 参考 | 8 | `71a14d25eeb86ad7b4640211b99c2313447fd92d36613ed988c4845aff1c89a4` |
+| 候选 HiDeNet 运行源码 | 10 | `195493e8ac57b2a332ade0fcf6b7cb3f8cb8ded790b2dd49d13d918f868ff05d` |
+| AlexNet checkpoint | 1 | `f16c927822d7f416b8c552d02a7e9b2b1088cdd6c10d33ab3c9374235388bb2e` |
+| LPIPS calibration cache | 1 | `bbba1c22db05d5f66bb14e6460802fe36f11d70a6e0b1cd39c0bd252d3424eb9` |
+
+来源记录：LOL 官方页 <https://daooshee.github.io/BMVC2018website/>（本机原始 ZIP SHA-256 `47d85314b7927470cd48c97e5c1d6c896a56d6217c8e508d0736aff2d91aadcc`）；PairLIE 网络来自
+<https://github.com/zhenqifu/PairLIE> commit `3fd5c1586aa5f8f0736382de36d5bf46a4e208c2`；AlexNet 来自
+<https://download.pytorch.org/models/alexnet-owt-7be5be79.pth>；LPIPS cache 来自 <https://pypi.org/project/lpips/0.1.4/>。这些来源的公开页面/文件曾从准备包的本机得到 HTTP 200；候选源码来自用户提供的 supplement，未声明公开来源。
+
+**尚未验证 AutoDL 可达性。** 当前没有验证可用的 AutoDL API/SSH/上传端点或远端网络盘路径，也没有上传输入。先把完整包或三个分片通过用户认可的私有传输/平台网络盘放到实例可读目录；分片重建后核对完整 ZIP SHA，再解压。不要将私有数据放入仓库或公开对象存储。
+
+```bash
+cat HiDeNet_AutoDL_inputs.zip.part-* > HiDeNet_AutoDL_inputs.zip
+export ROOT=/root/autodl-tmp/hidenet/private_inputs
+export INPUTS_BUNDLE=/root/autodl-tmp/hidenet/HiDeNet_AutoDL_inputs.zip
+export INPUTS_BUNDLE_SHA256=e1a0a1241a0072f38d84d398dbf4fdc79f49c22f0ad817f54fed66b2994cb06e
+printf '%s  %s\n' "$INPUTS_BUNDLE_SHA256" "$INPUTS_BUNDLE" | sha256sum -c -
+mkdir -p "$ROOT"
+unzip -q "$INPUTS_BUNDLE" -d "$ROOT"
+(cd "$ROOT" && sha256sum -c SHA256SUMS.txt)
 ```
+
+### 环境、预算与保护条件
+
+要求 Python 3.10、PyTorch 2.5.1、torchvision 0.20.1，以及能与实例驱动匹配的 CUDA 12.x 预编译 wheel；须先选好提供 RTX 4090 24 GB 的镜像。脚本不会替换/安装 PyTorch CUDA wheel。它会核对 CUDA 可用性、`nvidia-smi`、设备名和显存，并把 PyTorch/CUDA/cuDNN、LPIPS 和指标依赖写入 diagnostics JSON。指标依赖固定在 `revision/autodl/requirements-metrics.txt`：
+`lpips==0.1.4`、`opencv-python-headless==4.10.0.84`、`numpy==2.2.6`、`scipy==1.15.3`、`Pillow==12.3.0`、`PyYAML==6.0.4`。CPU venv 的上述版本已核对一致。
+
+```bash
+python -m pip install -r revision/autodl/requirements-metrics.txt
+```
+
+输入包解压到实例持久盘中的 `ROOT`，代码 checkout 必须固定在本次交付报告给出的最终完整 commit SHA。外部 `BACKUP_DIR` 必须已挂载、可写，且与 `ROOT` 位于不同文件系统。每次运行开始前填写：
+
+| 环境变量 | 用途 |
+|---|---|
+| `ROOT` | 输入包解压目录，示例 `/root/autodl-tmp/hidenet/private_inputs` |
+| `INPUTS_BUNDLE` | 完整 ZIP 路径；用于核对完整包 SHA |
+| `INPUTS_BUNDLE_SHA256` | 固定为上面的完整 ZIP SHA-256 |
+| `EXPECTED_COMMIT` | 固定为上面的完整 Git SHA |
+| `GPU_BUDGET_HOURS` | 用户授权的最高 GPU 时数；不在仓库预设 |
+| `SHUTDOWN_AT` | 平台计划关机时刻，带时区偏移的 ISO 8601 值 |
+| `BACKUP_DIR` | 实例外持久盘/网络盘的已挂载路径 |
+| `DEVICE` | 默认 `cuda:0` |
+| `PRICE_PER_HOUR` | 可选，仅用于 diagnostics 中的成本估算，不是预算授权 |
+
+可选的估算策略默认是 `ESTIMATE_OVERHEAD_SECONDS=600`、`ESTIMATE_MARGIN_RATIO=0.15`，可在确认后显式修改；它们不是测量结果。可用窗口按 `min(GPU_BUDGET_HOURS × 3600 - 已计入的运行耗时, SHUTDOWN_AT - 当前时刻 - 1800 秒)` 计算，runner deadline 再预留 60 秒启动保护。先用 PairLIE 和 HiDeNet 分别进行 3 轮训练时测（丢弃 warm-up 首轮，取后两轮的较慢值）；每轮用 wall clock 包住数据加载、训练步和 scheduler，并在 CUDA 上同步，计时不含 checkpoint 序列化。训练只读 train-low；评估计时只读 8 张训练场景低照度图及对应训练参考。正式估算为两模型各 400 轮、56 张正式验证/测试图评估、开销和安全余量。训练样本数、128×128 patch 与吞吐在 GPU 上的实际耗时必须以该短测为准；若估算不适配，脚本写 diagnostics 并在正式 preflight/plan/queue 前停止。短测本身会消耗当前 GPU 预算。
+
+runner deadline 设为上述可用窗口再减去启动保护，并至少比 `SHUTDOWN_AT` 早 30 分钟。正常结束或 deadline 停止后，脚本导出结果、打包 runner state/checkpoints 到 resume archive，复制到 `BACKUP_DIR/lol-controlled/` 并回读 SHA256 验证。正式配置渲染后会冻结；恢复必须使用相同 commit、ROOT、DEVICE 和 `GPU_BUDGET_HOURS`（预算在配置指纹内），只更新 `SHUTDOWN_AT` 来计算新窗口。不要改动配置或手工替换状态。
+
+若更换实例但保留同一外部备份卷：先把已验证的输入包解压到相同绝对 `ROOT`，再恢复 runner 状态与冻结配置，然后运行 `resume.sh`：
+
+```bash
+(cd "$BACKUP_DIR/lol-controlled" && sha256sum -c SHA256SUMS.txt)
+tar -xzf "$BACKUP_DIR/lol-controlled/resume_state.tar.gz" -C "$ROOT"
+bash revision/autodl/resume.sh
+```
+
+只有正常/中断正式队列的备份才有 `resume_state.tar.gz`；estimate-no-fit 只备份 diagnostics，应重新运行 `launch.sh`。
+
+### 启动、状态、恢复、导出与取回
 
 ```bash
 cd <repo>/HiDeNet
-# 数据：重新生成并与仓库清单比对
-python -m revision.lol_split --lol-root $ROOT/lol_official --output-dir $ROOT/lol_controlled/manifests \
-    --materialize $ROOT/lol_controlled/data --train-policy exclude_test_scenes
-for f in train val test excluded; do cmp $ROOT/lol_controlled/manifests/$f.csv revision/lol_controlled/manifests/$f.csv; done
+export ROOT=/root/autodl-tmp/hidenet/private_inputs
+export INPUTS_BUNDLE=/root/autodl-tmp/hidenet/HiDeNet_AutoDL_inputs.zip
+export INPUTS_BUNDLE_SHA256=e1a0a1241a0072f38d84d398dbf4fdc79f49c22f0ad817f54fed66b2994cb06e
+export EXPECTED_COMMIT='<粘贴本次交付报告中的最终完整 SHA>'
+export GPU_BUDGET_HOURS='<用户确认的小时数>'
+export SHUTDOWN_AT='<例如 2027-01-15T22:00:00+08:00>'
+export BACKUP_DIR=/root/autodl-fs/hidenet-backup
+export DEVICE=cuda:0
+export PYTHON=/path/to/python3.10
+# 可选，仅报告：export PRICE_PER_HOUR='<实例单价>'
 
-# 配置：设备和预算只在这里填一次
-CONFIG=$(revision/lol_controlled/render.sh $ROOT cuda:0 <授权卡时>)
-
-python -m revision.runner preflight --config $CONFIG
-python -m revision.runner plan      --config $CONFIG
-# 启动（先设平台定时关机；deadline 留出导出时间）
-nohup python -m revision.runner run --config $CONFIG --deadline-seconds <秒> > $ROOT/lol_controlled/run.log 2>&1 &
-python -m revision.runner status --config $CONFIG
-# 恢复（中断、到点停止或换实例后；从上一个已保存的轮次继续）
-nohup python -m revision.runner resume --config $CONFIG --deadline-seconds <秒> >> $ROOT/lol_controlled/run.log 2>&1 &
-# 导出（训练中途也可以，含 train_state.pt）
-python -m revision.runner export --config $CONFIG
+bash revision/autodl/launch.sh
+# 查看 runner 状态和 diagnostics/timing/usage JSON
+bash revision/autodl/status.sh
+# 新窗口恢复：保持上述 commit/ROOT/DEVICE/budget/config 不变，只更新 SHUTDOWN_AT
+bash revision/autodl/resume.sh
+# 手动重新导出与备份
+bash revision/autodl/export.sh
 ```
 
-注意：
+本机取回示例（需要用户配置并验证可用的 SSH/rsync 路由；当前未验证此路由）：
 
-- 任务指纹包含代码提交、配置内容（含路径、设备、预算）和输入哈希。开始训练后不要改配置或换提交，否则已有的
-  `train_state.pt` 会被拒绝续训。换实例时保持同一 `ROOT` 路径并整体拷贝 `runner-work/`。
-- 到达 `--deadline-seconds` 时在轮边界停止并保存；强杀最多丢当前一轮。
-- 没有在 GPU 上验证过的：CUDA 续训是否逐位一致、实际吞吐和卡时。CPU 与 CUDA 的预测可能有末位差异，两个模型必须在
-  同一设备上评估（配置已强制一致）。
+```bash
+AUTODL_SSH_TARGET=user@host BACKUP_DIR=/root/autodl-fs/hidenet-backup \
+  RUN_ID=lol-controlled LOCAL_DEST=/path/to/local/results \
+  bash <repo>/HiDeNet/revision/autodl/retrieve.sh
+```
+
+上传方式、AutoDL 网络盘的实例外持久性、CUDA 续训以及 RTX 4090 的真实吞吐仍未实测。**当前 AutoDL 仍保持关机，没有训练、云端状态变更或远程传输。** CPU fixture 可以验证脚本控制流和归档，但不能替代 GPU 预检或实际卡时校准。
